@@ -7,11 +7,13 @@ import contextlib
 import logging
 import os
 import sys
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import IO, TYPE_CHECKING, Any
 
 from . import _jsonrpc as jsonrpc
+from ._legacy import LegacySession, is_legacy, legacy_versions
+from ._transport import RequestHandler
 from .errors import ConnectionClosedError, MCPError
 
 if TYPE_CHECKING:
@@ -34,18 +36,42 @@ async def serve_stdio(
     reader = stdin or sys.stdin.buffer
     writer = stdout or sys.stdout.buffer
     tasks: dict[jsonrpc.RequestId, asyncio.Task[None]] = {}
+    # An initialize request makes this connection a 2025-11-25 session.
+    session: LegacySession | None = None
+    pump: asyncio.Task[None] | None = None
 
     def write(message: jsonrpc.Message) -> None:
         # A synchronous write is atomic with respect to other tasks on the loop.
         writer.write(jsonrpc.encode(message) + b"\n")
         writer.flush()
 
-    async def process(request: jsonrpc.Request) -> None:
+    async def send_message(message: jsonrpc.Request | jsonrpc.Notification) -> None:
+        write(message)
+
+    async def forward(session: LegacySession) -> None:
+        async for notification in session.notifications():
+            write(notification)
+
+    async def handle(request: jsonrpc.Request) -> jsonrpc.Response:
+        nonlocal session
+
         async def send(method: str, params: dict[str, Any]) -> None:
             write(jsonrpc.Notification(method, params))
 
+        if not is_legacy(request):
+            return await server.handle(request, send)
+        if session is not None:
+            return await session.handle(request, send_message)
+        if request.method == "initialize" and legacy_versions(server):
+            session = LegacySession(server, request, None)
+            return jsonrpc.Response(request.id, result=session.initialize_result())
+        return await server.handle(request, send)
+
+    async def process(request: jsonrpc.Request) -> None:
         try:
-            response = await server.handle(request, send)
+            response = await handle(request)
+        except MCPError as exc:
+            response = jsonrpc.Response(request.id, error=exc)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -71,6 +97,12 @@ async def serve_stdio(
                     write(jsonrpc.Response(id, error=MCPError(-32600, "Duplicate request id")))
                 case jsonrpc.Request(id=id):
                     tasks[id] = asyncio.create_task(process(message))
+                case jsonrpc.Response() if session is not None:
+                    session.receive(message)
+                case jsonrpc.Notification(method="notifications/initialized") if (
+                    session is not None and pump is None
+                ):
+                    pump = asyncio.create_task(forward(session))
                 case jsonrpc.Notification(method="notifications/cancelled", params=params):
                     target = params.get("requestId")
                     task = tasks.pop(target, None) if jsonrpc.is_request_id(target) else None
@@ -81,6 +113,11 @@ async def serve_stdio(
                     pass  # other notifications and stray responses carry nothing to act on
     finally:
         server.close()
+        if session is not None:
+            session.close()
+        if pump is not None:
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)
         for task in list(tasks.values()):
             task.cancel()
         await asyncio.gather(*tasks.values(), return_exceptions=True)
@@ -121,6 +158,9 @@ class StdioTransport:
         self._reader: asyncio.Task[None] | None = None
         self._streams: dict[jsonrpc.RequestId, asyncio.Queue[Incoming | None]] = {}
         self._progress: dict[str | int, jsonrpc.RequestId] = {}
+        #: Answers requests from initialize-based (2025-11-25) servers; set by the client.
+        self.request_handler: RequestHandler | None = None
+        self._replies: set[asyncio.Task[None]] = set()
 
     async def start(self) -> None:
         if self._process is not None:
@@ -188,13 +228,35 @@ class StdioTransport:
                 meta = jsonrpc.as_object(params.get("_meta")) or {}
                 target = meta.get(_SUBSCRIPTION_ID)
             case jsonrpc.Request():
-                logger.warning("ignoring request from server: servers must not send requests")
+                if self.request_handler is None:
+                    logger.warning("ignoring request from server: servers must not send requests")
+                else:
+                    task = asyncio.create_task(self._reply(self.request_handler, message))
+                    self._replies.add(task)
+                    task.add_done_callback(self._replies.discard)
                 return
         queue = self._streams.get(target) if jsonrpc.is_request_id(target) else None
         if queue is None:
             logger.debug("dropping unrelated message: %r", message)
             return
         queue.put_nowait(message)
+
+    async def _reply(
+        self,
+        handler: Callable[[jsonrpc.Request], Awaitable[jsonrpc.Response]],
+        request: jsonrpc.Request,
+    ) -> None:
+        response = await handler(request)
+        with contextlib.suppress(ConnectionError):
+            self._write(response)
+
+    async def post(
+        self,
+        message: jsonrpc.Notification | jsonrpc.Response,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
+        """Send a notification or a response to a server request (2025-11-25)."""
+        self._write(message)
 
     def _write(self, message: jsonrpc.Message) -> None:
         if self._process is None or self._process.stdin is None or self._process.stdin.is_closing():

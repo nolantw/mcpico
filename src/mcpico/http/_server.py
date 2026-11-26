@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import logging
 import os
-from collections.abc import AsyncGenerator, AsyncIterator, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,6 +21,7 @@ from starlette.routing import Route
 
 from .. import _jsonrpc as jsonrpc
 from .._headers import decode_value, matches
+from .._legacy import is_legacy, legacy_versions
 from ..auth import AccessToken, InsufficientScopeError, ProtectedResource
 from ..errors import (
     HEADER_MISMATCH,
@@ -30,9 +31,13 @@ from ..errors import (
     MISSING_REQUIRED_CLIENT_CAPABILITY,
     MCPError,
 )
+from ._legacy import LegacySessions
 
 if TYPE_CHECKING:
     from .._server import Server
+
+type Outgoing = jsonrpc.Request | jsonrpc.Notification
+type Run = Callable[[Callable[[Outgoing], Awaitable[None]]], Awaitable[jsonrpc.Response]]
 
 __all__ = ["create_app", "serve", "serve_async"]
 
@@ -74,6 +79,9 @@ class _Endpoint:
         self.auth = auth
         self.metadata_url = metadata_url
         self.ping = ping
+        self.legacy: LegacySessions | None = None
+        if legacy_versions(server):
+            self.legacy = LegacySessions(server, ping)
 
     def _origin_allowed(self, origin: str) -> bool:
         if origin in self.allowed_origins:
@@ -156,7 +164,8 @@ class _Endpoint:
         return None
 
     async def handle(self, request: Request) -> Response:
-        if request.method != "POST":
+        session = "mcp-session-id" in request.headers and self.legacy is not None
+        if request.method != "POST" and not session:
             return Response(status_code=405, headers={"Allow": "POST"})
         origin = request.headers.get("origin")
         if origin is not None and not self._origin_allowed(origin):
@@ -164,6 +173,8 @@ class _Endpoint:
         access = await self._authenticate(request)
         if isinstance(access, Response):
             return access
+        if self.legacy is not None and request.method != "POST":
+            return self.legacy.other(request, access)
         content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if content_type != "application/json":
             return _error(415, MCPError(INVALID_REQUEST, "Content-Type must be application/json"))
@@ -171,33 +182,46 @@ class _Endpoint:
             message = jsonrpc.decode(await request.body())
         except MCPError as exc:
             return _error(400, exc)
+        initialize = isinstance(message, jsonrpc.Request) and message.method == "initialize"
+        modern = isinstance(message, jsonrpc.Request) and not is_legacy(message)
+        if self.legacy is not None and (session or initialize) and not modern:
+            return await self.legacy.post(request, message, access, self._respond)
         if isinstance(message, jsonrpc.Notification):
             return Response(status_code=202)  # cancellation on HTTP is closing the stream
         if isinstance(message, jsonrpc.Response):
             return _error(400, MCPError(INVALID_REQUEST, "Clients must not send responses"))
-        if (
-            error := self._check_headers(request, message) or self.server.validate(message)
-        ) is not None:
+        # An initialize-based client sends no headers to check; tell it the versions.
+        error = self.server.validate(message) if initialize and not modern else None
+        error = error or self._check_headers(request, message) or self.server.validate(message)
+        if error is not None:
             return _error(_status(error), error, message.id)
-        return await self._respond(request, message, access)
+
+        def run(send: Callable[[Outgoing], Awaitable[None]]) -> Awaitable[jsonrpc.Response]:
+            async def notify(method: str, params: dict[str, Any]) -> None:
+                await send(jsonrpc.Notification(method, params))
+
+            return self.server.dispatch(message, notify, access_token=access)
+
+        return await self._respond(request, message.id, run)
 
     async def _respond(
-        self, request: Request, message: jsonrpc.Request, access: AccessToken | None
+        self, request: Request, id: jsonrpc.RequestId, run: Run, *, stateless: bool = True
     ) -> Response:
-        queue: asyncio.Queue[jsonrpc.Notification | jsonrpc.Response | _Failure] = asyncio.Queue()
+        """Answer one request with JSON, or with an SSE stream once it sends messages."""
+        queue: asyncio.Queue[jsonrpc.Message | _Failure] = asyncio.Queue()
 
-        async def send(method: str, params: dict[str, Any]) -> None:
-            queue.put_nowait(jsonrpc.Notification(method, params))
+        async def send(message: Outgoing) -> None:
+            queue.put_nowait(message)
 
-        async def run() -> None:
+        async def process() -> None:
             try:
-                queue.put_nowait(await self.server.dispatch(message, send, access_token=access))
+                queue.put_nowait(await run(send))
             except asyncio.CancelledError:
                 raise
             except BaseException as exc:  # reported to the response below
                 queue.put_nowait(_Failure(exc))
 
-        task = asyncio.create_task(run())
+        task = asyncio.create_task(process())
         disconnected = asyncio.create_task(_wait_disconnect(request))
         getter = asyncio.ensure_future(queue.get())
         await asyncio.wait({getter, disconnected}, return_when=asyncio.FIRST_COMPLETED)
@@ -209,11 +233,13 @@ class _Endpoint:
             return Response(status_code=499)
         first = getter.result()
         if isinstance(first, _Failure):
-            return self._failure(first.exc, message.id)
+            return self._failure(first.exc, id)
         if isinstance(first, jsonrpc.Response):
             # Nothing was streamed before completion, so a plain JSON body suffices.
             missing = (
-                first.error is not None and first.error.code == MISSING_REQUIRED_CLIENT_CAPABILITY
+                stateless
+                and first.error is not None
+                and first.error.code == MISSING_REQUIRED_CLIENT_CAPABILITY
             )
             return Response(
                 jsonrpc.encode(first),
@@ -222,12 +248,12 @@ class _Endpoint:
             )
 
         async def events() -> AsyncIterator[dict[str, str]]:
-            item: jsonrpc.Notification | jsonrpc.Response | _Failure = first
+            item: jsonrpc.Message | _Failure = first
             try:
                 while True:
                     if isinstance(item, _Failure):
                         error = MCPError(INTERNAL_ERROR, "Internal error")
-                        item = jsonrpc.Response(message.id, error=error)
+                        item = jsonrpc.Response(id, error=error)
                     yield {"event": "message", "data": jsonrpc.encode(item).decode()}
                     if isinstance(item, jsonrpc.Response):
                         return

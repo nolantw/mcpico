@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from . import _jsonrpc as jsonrpc
 
@@ -13,9 +13,10 @@ if TYPE_CHECKING:
     from ._server import Server
     from .auth import AccessToken
 
-__all__ = ["MemoryTransport", "Transport"]
+__all__ = ["MemoryTransport", "SessionTransport", "Transport"]
 
 type Incoming = jsonrpc.Notification | jsonrpc.Response
+type RequestHandler = Callable[[jsonrpc.Request], Awaitable[jsonrpc.Response]]
 
 
 class Transport(Protocol):
@@ -36,6 +37,27 @@ class Transport(Protocol):
     def send(
         self, request: jsonrpc.Request, headers: Mapping[str, str]
     ) -> AbstractAsyncContextManager[AsyncIterator[Incoming]]: ...
+
+
+@runtime_checkable
+class SessionTransport(Transport, Protocol):
+    """A transport that can also carry an initialize-based (2025-11-25) session.
+
+    Such servers send requests of their own (elicitation, ping) and expect
+    notifications and responses outside any request. The client sets
+    :attr:`request_handler` after ``initialize``; the transport calls it for each
+    server request and delivers the answer with :meth:`post`.
+    """
+
+    request_handler: RequestHandler | None
+
+    async def post(
+        self,
+        message: jsonrpc.Notification | jsonrpc.Response,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
+        """Send a message that answers or follows no request of the client."""
+        ...
 
 
 class MemoryTransport:

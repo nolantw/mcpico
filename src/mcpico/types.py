@@ -13,6 +13,7 @@ import msgspec
 
 __all__ = [
     "LATEST_PROTOCOL_VERSION",
+    "LEGACY_PROTOCOL_VERSIONS",
     "SUPPORTED_PROTOCOL_VERSIONS",
     "Annotations",
     "AudioContent",
@@ -61,6 +62,8 @@ __all__ = [
 
 LATEST_PROTOCOL_VERSION = "2026-07-28"
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (LATEST_PROTOCOL_VERSION,)
+#: Initialize-based revisions, served by the legacy layer (``mcpico._legacy``).
+LEGACY_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-11-25",)
 
 type JSONObject = dict[str, Any]
 type Role = Literal["user", "assistant"]

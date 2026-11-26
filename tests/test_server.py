@@ -333,14 +333,14 @@ class RejectVersionOnce(MemoryTransport):
 
 async def test_client_retries_with_a_supported_version(server: Server) -> None:
     transport = RejectVersionOnce(server, ["1999-01-01", LATEST_PROTOCOL_VERSION])
-    async with Client(transport) as client:
+    async with Client(transport, protocol_versions=[LATEST_PROTOCOL_VERSION]) as client:
         await client.list_tools()
     assert transport.versions[:2] == [LATEST_PROTOCOL_VERSION, LATEST_PROTOCOL_VERSION]
 
 
 async def test_client_gives_up_without_a_common_version(server: Server) -> None:
     transport = RejectVersionOnce(server, ["1999-01-01"])
-    async with Client(transport) as client:
+    async with Client(transport, protocol_versions=[LATEST_PROTOCOL_VERSION]) as client:
         with pytest.raises(UnsupportedVersionError):
             await client.list_tools()
     assert len(transport.versions) == 1

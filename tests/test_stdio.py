@@ -11,6 +11,7 @@ import pytest
 
 from mcpico import Client, StdioTransport
 from mcpico.errors import RequestTimeoutError
+from mcpico.types import LATEST_PROTOCOL_VERSION, ElicitRequest, ElicitResult, TextContent
 
 SERVER = str(Path(__file__).with_name("stdio_server.py"))
 
@@ -27,7 +28,7 @@ async def test_calls_with_progress() -> None:
             *(client.call_tool("count", {"n": n}) for n in range(1, 11)),
             client.call_tool("count", {"n": 3}, progress=lambda p, t, m: seen.append(p)),
         )
-    assert {t.name for t in tools} == {"count", "slow", "was_cancelled"}
+    assert {t.name for t in tools} == {"ask", "count", "slow", "was_cancelled"}
     assert [r.structured_content for r in results] == [*range(1, 11), 3]
     assert seen == [1, 2, 3]
 
@@ -59,3 +60,32 @@ async def test_close_terminates_unresponsive_server() -> None:
     assert time.monotonic() - started < 5
     assert process is not None
     assert process.returncode is not None
+
+
+def answer(request: ElicitRequest) -> ElicitResult:
+    return ElicitResult(action="accept", content={"name": "Ada"})
+
+
+@pytest.mark.parametrize(
+    ("server_args", "versions", "expected"),
+    [
+        ((), None, LATEST_PROTOCOL_VERSION),
+        ((), ["2025-11-25"], "2025-11-25"),
+        (("legacy",), None, "2025-11-25"),
+    ],
+)
+async def test_both_protocol_revisions(
+    server_args: tuple[str, ...], versions: list[str] | None, expected: str
+) -> None:
+    seen: list[float] = []
+    t = transport(SERVER, *server_args)
+    async with Client(t, elicitation=answer, protocol_versions=versions) as client:
+        discovered = await client.discover()
+        asked = await client.call_tool("ask")
+        counted = await client.call_tool("count", {"n": 3}, progress=lambda p, t, m: seen.append(p))
+    assert discovered.supported_versions == [expected]
+    block = asked.content[0]
+    assert isinstance(block, TextContent)
+    assert block.text == f"Ada via {expected}"
+    assert counted.structured_content == 3
+    assert seen == [1, 2, 3]

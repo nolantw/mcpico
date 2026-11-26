@@ -2,10 +2,15 @@
 
 import asyncio
 import contextlib
+import sys
 
 from mcpico import Context, Server
+from mcpico.types import LEGACY_PROTOCOL_VERSIONS
 
-server = Server("stdio-test")
+# ``legacy`` serves only the initialize-based revision.
+server = Server(
+    "stdio-test", protocol_versions=LEGACY_PROTOCOL_VERSIONS if "legacy" in sys.argv else None
+)
 cancelled = asyncio.Event()
 
 
@@ -14,6 +19,13 @@ async def count(n: int, ctx: Context) -> int:
     for i in range(1, n + 1):
         await ctx.report_progress(i, n)
     return n
+
+
+@server.tool
+def ask(ctx: Context) -> str:
+    """Ask for a name; report the protocol revision in use."""
+    answer = ctx.elicit("Name?", {"type": "object", "properties": {"name": {"type": "string"}}})
+    return f"{(answer.content or {}).get('name')} via {ctx.protocol_version}"
 
 
 @server.tool

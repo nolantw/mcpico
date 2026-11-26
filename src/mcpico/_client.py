@@ -15,9 +15,12 @@ import msgspec
 from . import _jsonrpc as jsonrpc
 from ._headers import encode_value, header_params
 from ._schema import SchemaError, Validator
-from ._transport import Transport
+from ._transport import SessionTransport, Transport
 from .errors import (
     HEADER_MISMATCH,
+    INTERNAL_ERROR,
+    METHOD_NOT_FOUND,
+    MISSING_REQUIRED_CLIENT_CAPABILITY,
     ConnectionClosedError,
     MCPError,
     ProtocolViolationError,
@@ -26,6 +29,7 @@ from .errors import (
 )
 from .types import (
     LATEST_PROTOCOL_VERSION,
+    LEGACY_PROTOCOL_VERSIONS,
     SUPPORTED_PROTOCOL_VERSIONS,
     CallToolResult,
     ClientCapabilities,
@@ -49,6 +53,7 @@ from .types import (
     Resource,
     ResourceTemplate,
     ResourceTemplateReference,
+    ServerCapabilities,
     SubscriptionFilter,
     Tool,
 )
@@ -63,6 +68,8 @@ type ProgressHandler = Callable[[float, float | None, str | None], Awaitable[Non
 
 _INPUT_METHODS = frozenset({"tools/call", "resources/read", "prompts/get"})
 _NAME_PARAM = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+#: Seconds to wait for the answer to the ``server/discover`` probe.
+_PROBE_TIMEOUT = 10.0
 
 
 class Subscription:
@@ -97,6 +104,10 @@ class Client:
         elicitation_modes: Elicitation modes the handler supports.
         timeout: Default seconds to wait for a response (``None``: forever).
         max_input_rounds: Most retries with user input for one call.
+        protocol_versions: Protocol revisions to speak (default: all). The client
+            probes with ``server/discover`` and falls back to an ``initialize``
+            session (2025-11-25) when the server does not understand it. The stdio
+            and Streamable HTTP transports support both.
     """
 
     def __init__(
@@ -109,6 +120,7 @@ class Client:
         elicitation_modes: Iterable[Literal["form", "url"]] = ("form",),
         timeout: float | None = 60.0,
         max_input_rounds: int = 8,
+        protocol_versions: Iterable[str] | None = None,
     ) -> None:
         self.transport = transport
         self.info = Implementation(name=name, version=version)
@@ -126,7 +138,19 @@ class Client:
         self._ids = itertools.count(1)
         self._tools: dict[str, Tool] = {}
         self._started = False
-        self._version = LATEST_PROTOCOL_VERSION
+        known = (*SUPPORTED_PROTOCOL_VERSIONS, *LEGACY_PROTOCOL_VERSIONS)
+        wanted = set(protocol_versions or known)
+        if not wanted or not wanted <= set(known):
+            raise ValueError(f"protocol_versions must be a non-empty subset of {known}")
+        #: Protocol revisions this client may speak, newest first.
+        self.protocol_versions = tuple(v for v in known if v in wanted)
+        stateless = [v for v in self.protocol_versions if v in SUPPORTED_PROTOCOL_VERSIONS]
+        legacy = [v for v in self.protocol_versions if v in LEGACY_PROTOCOL_VERSIONS]
+        self._version = stateless[0] if stateless else LATEST_PROTOCOL_VERSION
+        # None until known: whether the server is spoken to with an initialize session.
+        self._legacy: bool | None = None if stateless and legacy else not stateless
+        self._negotiation = asyncio.Lock()
+        self._initialized: JSONObject = {}
 
     async def __aenter__(self) -> Self:
         await self.transport.start()
@@ -176,6 +200,7 @@ class Client:
             raise RuntimeError("use the client as an async context manager first")
         params = dict(params or {})
         timeout = timeout if timeout is not None else self.timeout
+        await self._negotiate()
         for _ in range(self.max_input_rounds + 1):
             result = await self._round_trip(method, params, timeout, progress)
             kind = result.get("resultType", "complete")
@@ -198,31 +223,32 @@ class Client:
     async def _fulfil(self, interim: InputRequiredResult) -> JSONObject:
         responses: JSONObject = {}
         for key, request in (interim.input_requests or {}).items():
-            if request.method != "elicitation/create" or self._elicitation is None:
-                raise ProtocolViolationError(
-                    f"server asked for undeclared capability {request.method!r}"
-                )
-            try:
-                elicit = msgspec.convert(request.params, ElicitRequest)
-            except (msgspec.ValidationError, ValueError) as exc:
-                raise ProtocolViolationError(f"malformed elicitation request: {exc}") from None
-            cap = self.capabilities.elicitation
-            if cap is None or (cap.url if elicit.mode == "url" else cap.form) is None:
-                raise ProtocolViolationError(
-                    f"server used unsupported {elicit.mode} mode elicitation"
-                )
-            answer = self._elicitation(elicit)
-            if inspect.isawaitable(answer):
-                answer = await answer
-            if answer.action == "accept" and elicit.requested_schema is not None:
-                try:
-                    errors = Validator(elicit.requested_schema).errors(answer.content or {})
-                except SchemaError as exc:
-                    raise ProtocolViolationError(f"server sent an invalid schema: {exc}") from None
-                if errors:
-                    raise ValueError(f"elicitation answer does not match the schema: {errors}")
-            responses[key] = msgspec.to_builtins(answer)
+            responses[key] = await self._answer(request.method, request.params)
         return responses
+
+    async def _answer(self, method: str, params: JSONObject) -> JSONObject:
+        """Answer one server request for user input."""
+        if method != "elicitation/create" or self._elicitation is None:
+            raise ProtocolViolationError(f"server asked for undeclared capability {method!r}")
+        try:
+            elicit = msgspec.convert(params, ElicitRequest)
+        except (msgspec.ValidationError, ValueError) as exc:
+            raise ProtocolViolationError(f"malformed elicitation request: {exc}") from None
+        cap = self.capabilities.elicitation
+        if cap is None or (cap.url if elicit.mode == "url" else cap.form) is None:
+            raise ProtocolViolationError(f"server used unsupported {elicit.mode} mode elicitation")
+        answer = self._elicitation(elicit)
+        if inspect.isawaitable(answer):
+            answer = await answer
+        if answer.action == "accept" and elicit.requested_schema is not None:
+            try:
+                errors = Validator(elicit.requested_schema).errors(answer.content or {})
+            except SchemaError as exc:
+                raise ProtocolViolationError(f"server sent an invalid schema: {exc}") from None
+            if errors:
+                raise ValueError(f"elicitation answer does not match the schema: {errors}")
+        result: JSONObject = msgspec.to_builtins(answer)
+        return result
 
     async def _round_trip(
         self,
@@ -234,8 +260,9 @@ class Client:
         try:
             return await self._exchange(method, params, timeout, progress)
         except UnsupportedVersionError as exc:
-            version = next((v for v in SUPPORTED_PROTOCOL_VERSIONS if v in exc.supported), None)
-            if version is None:
+            choices = [v for v in self.protocol_versions if v in SUPPORTED_PROTOCOL_VERSIONS]
+            version = next((v for v in choices if v in exc.supported), None)
+            if version is None or self._legacy:
                 raise
             self._version = version  # retried once; a second rejection propagates
             return await self._exchange(method, params, timeout, progress)
@@ -249,8 +276,15 @@ class Client:
     ) -> JSONObject:
         request_id = next(self._ids)
         extra = {"progressToken": request_id} if progress is not None else None
-        request = jsonrpc.Request(request_id, method, params | {"_meta": self._meta(extra)})
         headers = self._headers(method, params)
+        if not self._legacy:
+            request = jsonrpc.Request(request_id, method, params | {"_meta": self._meta(extra)})
+        else:
+            request = jsonrpc.Request(
+                request_id, method, params | ({"_meta": extra} if extra else {})
+            )
+            if method != "initialize":
+                headers["MCP-Protocol-Version"] = self._version
         try:
             async with asyncio.timeout(timeout):
                 async with self.transport.send(request, headers) as stream:
@@ -271,10 +305,95 @@ class Client:
             raise RequestTimeoutError(f"{method} timed out after {timeout} seconds") from None
         raise ConnectionClosedError(f"no response to {method}")
 
+    # --- Protocol negotiation -----------------------------------------------------------
+
+    async def _negotiate(self) -> None:
+        """Settle the server's protocol era once: stateless, or an initialize session."""
+        if self._legacy is False or self._initialized:
+            return
+        async with self._negotiation:
+            if self._legacy is None:
+                self._legacy = await self._probe()
+            if self._legacy and not self._initialized:
+                await self._initialize()
+
+    async def _probe(self) -> bool:
+        """Whether the server needs an initialize session (it does not answer discovery)."""
+        timeout = min(self.timeout or _PROBE_TIMEOUT, _PROBE_TIMEOUT)
+        try:
+            await self._round_trip("server/discover", {}, timeout, None)
+        except UnsupportedVersionError as exc:
+            return any(v in LEGACY_PROTOCOL_VERSIONS for v in exc.supported)
+        except MCPError as exc:
+            return exc.code not in (HEADER_MISMATCH, MISSING_REQUIRED_CLIENT_CAPABILITY)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # an older server may answer with anything: fall back
+            return True
+        return False
+
+    async def _initialize(self) -> None:
+        versions = [v for v in self.protocol_versions if v in LEGACY_PROTOCOL_VERSIONS]
+        transport = self.transport
+        if not versions:
+            raise MCPError(
+                INTERNAL_ERROR,
+                "the server does not speak the client's protocol versions "
+                f"({', '.join(self.protocol_versions)})",
+            )
+        if not isinstance(transport, SessionTransport):
+            raise MCPError(
+                INTERNAL_ERROR,
+                f"the server needs protocol {versions[0]}, which "
+                f"{type(transport).__name__} cannot carry (it is not a SessionTransport)",
+            )
+        self._version = versions[0]
+        params: JSONObject = {
+            "protocolVersion": versions[0],
+            "capabilities": msgspec.to_builtins(self.capabilities),
+            "clientInfo": msgspec.to_builtins(self.info),
+        }
+        result = await self._exchange("initialize", params, self.timeout, None)
+        version = result.get("protocolVersion")
+        if not isinstance(version, str) or version not in versions:
+            raise UnsupportedVersionError(
+                f"the server offered protocol version {version!r}",
+                {"supported": [version], "requested": versions[0]},
+            )
+        self._version = version
+        self._initialized = result
+        transport.request_handler = self._serve_request
+        await transport.post(
+            jsonrpc.Notification("notifications/initialized"),
+            {"MCP-Protocol-Version": self._version},
+        )
+
+    async def _serve_request(self, request: jsonrpc.Request) -> jsonrpc.Response:
+        """Answer a request from an initialize-based server (elicitation, ping)."""
+        try:
+            if request.method == "ping":
+                return jsonrpc.Response(request.id, result={})
+            if request.method != "elicitation/create":
+                raise MCPError(METHOD_NOT_FOUND, f"Method not found: {request.method}")
+            result = await self._answer(request.method, request.params)
+            return jsonrpc.Response(request.id, result=result)
+        except MCPError as exc:
+            return jsonrpc.Response(request.id, error=exc)
+        except Exception as exc:
+            return jsonrpc.Response(request.id, error=MCPError(INTERNAL_ERROR, str(exc)))
+
     # --- Server discovery ---------------------------------------------------------------
 
     async def discover(self) -> DiscoverResult:
         """Fetch the server's supported versions, capabilities and identity."""
+        await self._negotiate()
+        if self._legacy:
+            result = self._initialized
+            return DiscoverResult(
+                supported_versions=[self._version],
+                capabilities=_convert(result.get("capabilities") or {}, ServerCapabilities),
+                instructions=result.get("instructions"),
+            )
         return _convert(await self.request("server/discover"), DiscoverResult)
 
     # --- Tools --------------------------------------------------------------------------
@@ -399,6 +518,9 @@ class Client:
             resources_list_changed=resources or None,
             resource_subscriptions=list(resource_uris) or None,
         )
+        await self._negotiate()
+        if self._legacy:
+            raise MCPError(METHOD_NOT_FOUND, "subscriptions/listen needs protocol 2026-07-28")
         request_id = next(self._ids)
         params = {"notifications": msgspec.to_builtins(requested), "_meta": self._meta()}
         request = jsonrpc.Request(request_id, "subscriptions/listen", params)

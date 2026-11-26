@@ -1,8 +1,8 @@
 # MCPico
 
 A small, fully typed Python SDK for the [Model Context Protocol](https://modelcontextprotocol.io),
-implementing protocol revision **2026-07-28**: client and server, over stdio and Streamable HTTP,
-with OAuth 2.1 authorization.
+implementing protocol revision **2026-07-28**, and **2025-11-25** for older peers: client and
+server, over stdio and Streamable HTTP, with OAuth 2.1 authorization.
 
 ```python
 from mcpico import Server
@@ -111,6 +111,20 @@ Code before an `elicit` call can run more than once, so keep side effects after 
 bound to the request and the caller, and expires. Pass `state_secret=` to `Server` when several
 processes serve the same clients.
 
+### Protocol versions
+
+A server answers 2026-07-28 and 2025-11-25 clients on the same endpoint, from the same tools,
+resources and prompts. Requests carrying 2026-07-28 metadata are served statelessly; an
+`initialize` request opens a 2025-11-25 session (one per stdio process, or per `Mcp-Session-Id`
+over HTTP), in which `elicit` becomes an `elicitation/create` request to the client.
+`ctx.protocol_version` tells a handler which revision is in use. To serve only some revisions:
+
+```python
+from mcpico.types import LATEST_PROTOCOL_VERSION
+
+server = Server("demo", protocol_versions=[LATEST_PROTOCOL_VERSION])
+```
+
 ### Change notifications
 
 ```python
@@ -143,7 +157,8 @@ granian --interface asgi --workers 4 myserver:app
 ```
 
 Requests are independent, so workers share nothing but a common `state_secret`. Change
-notifications reach only subscribers connected to the same process.
+notifications reach only subscribers connected to the same process. 2025-11-25 sessions live in
+the process that opened them: route them by `Mcp-Session-Id`, or serve only 2026-07-28.
 Browser requests from origins other than localhost are rejected unless listed in
 `allowed_origins`.
 
@@ -173,8 +188,12 @@ from mcpico.http import HttpTransport
 client = Client(HttpTransport("https://mcp.example.com/mcp"))
 ```
 
-The client handles pagination, validates structured results against the tool's output schema,
-and supports progress callbacks and per-request timeouts. A timeout or a cancelled task cancels
+The client first asks the server for `server/discover`; a server that does not understand it
+gets a 2025-11-25 `initialize` session instead, with the same client API (pass
+`protocol_versions=` to `Client` to restrict this; a custom transport needs to implement
+`SessionTransport` for that fallback). It handles pagination, validates structured
+results against the tool's output schema, and supports progress callbacks and per-request
+timeouts. A timeout or a cancelled task cancels
 the request on the server too.
 
 ```python
@@ -244,9 +263,10 @@ Without `authorize`, the client credentials grant is used. Instead of pre-regist
 
 ## Scope
 
-MCPico implements the current protocol revision only. Features the specification deprecates or
-removed are not provided, and neither are earlier revisions: sessions, the initialization
-handshake, server-to-client requests, roots, sampling, logging and dynamic client registration.
+MCPico implements the current protocol revision, and revision 2025-11-25 for clients and servers
+that do not speak it yet. Features the specification deprecates or removed are not provided in
+either: roots, sampling, logging and dynamic client registration. With 2025-11-25 peers,
+`Client.listen` is unavailable and HTTP sessions are not resumable.
 
 ## Development
 

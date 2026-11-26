@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import socket
 from collections.abc import AsyncGenerator
 
@@ -12,7 +13,17 @@ import pytest
 from mcpico import Client, Context, Server
 from mcpico.errors import RequestTimeoutError
 from mcpico.http import HttpTransport, serve_async
-from mcpico.types import LATEST_PROTOCOL_VERSION, CallToolResult, JSONObject, TextContent
+from mcpico.types import (
+    LATEST_PROTOCOL_VERSION,
+    LEGACY_PROTOCOL_VERSIONS,
+    CallToolResult,
+    ElicitRequest,
+    ElicitResult,
+    JSONObject,
+    TextContent,
+)
+
+LEGACY = LEGACY_PROTOCOL_VERSIONS[0]
 
 
 def free_port() -> int:
@@ -23,8 +34,8 @@ def free_port() -> int:
 
 
 class App:
-    def __init__(self) -> None:
-        self.server = Server("live")
+    def __init__(self, protocol_versions: tuple[str, ...] | None = None) -> None:
+        self.server = Server("live", protocol_versions=protocol_versions)
         self.started = asyncio.Event()
         self.cancelled = asyncio.Event()
         server = self.server
@@ -32,6 +43,12 @@ class App:
         @server.tool
         def echo(text: str) -> str:
             return text
+
+        @server.tool
+        def ask(ctx: Context) -> str:
+            schema: JSONObject = {"type": "object", "properties": {"name": {"type": "string"}}}
+            answer = ctx.elicit("Name?", schema)
+            return f"{(answer.content or {}).get('name')} via {ctx.protocol_version}"
 
         @server.tool
         async def count(n: int, ctx: Context) -> int:
@@ -65,7 +82,12 @@ class Running:
 
 @pytest.fixture
 async def running() -> AsyncGenerator[Running]:
-    app = App()
+    async with serving(App()) as live:
+        yield live
+
+
+@contextlib.asynccontextmanager
+async def serving(app: App) -> AsyncGenerator[Running]:
     port = free_port()
     ready = asyncio.Event()
     task = asyncio.create_task(serve_async(app.server, port=port, ready=ready))
@@ -188,3 +210,79 @@ async def test_startup_failure_raises() -> None:
         with pytest.raises(Exception):  # noqa: B017, PT011
             async with asyncio.timeout(30):
                 await serve_async(Server("x"), port=port)
+
+
+def answer(request: ElicitRequest) -> ElicitResult:
+    return ElicitResult(action="accept", content={"name": "Ada"})
+
+
+async def test_both_revisions_share_one_endpoint(running: Running) -> None:
+    seen: list[float] = []
+    modern = Client(HttpTransport(running.url), elicitation=answer, timeout=10)
+    legacy = Client(
+        HttpTransport(running.url), elicitation=answer, timeout=10, protocol_versions=[LEGACY]
+    )
+    async with modern, legacy:
+        assert (await legacy.discover()).supported_versions == [LEGACY]
+        new, old = await asyncio.gather(modern.call_tool("ask"), legacy.call_tool("ask"))
+        counted = await legacy.call_tool("count", {"n": 3}, progress=lambda p, t, m: seen.append(p))
+        assert [t.name for t in await legacy.list_tools()] == ["echo", "ask", "count", "hang"]
+    assert text(new) == f"Ada via {LATEST_PROTOCOL_VERSION}"
+    assert text(old) == f"Ada via {LEGACY}"
+    assert counted.structured_content == 3
+    assert seen == [1, 2, 3]
+
+
+async def test_client_falls_back_to_a_legacy_only_server() -> None:
+    async with (
+        serving(App(protocol_versions=(LEGACY,))) as live,
+        Client(HttpTransport(live.url), elicitation=answer, timeout=10) as c,
+    ):
+        assert (await c.discover()).supported_versions == [LEGACY]
+        assert text(await c.call_tool("ask")) == f"Ada via {LEGACY}"
+
+
+async def test_legacy_sessions(running: Running) -> None:
+    initialize: JSONObject = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "raw", "version": "1"},
+        },
+    }
+    ping: JSONObject = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+    accept = {"Accept": "application/json, text/event-stream"}
+    async with httpx2.AsyncClient() as http:
+        opened = await http.post(running.url, json=initialize, headers=accept)
+        session = {**accept, "Mcp-Session-Id": opened.headers["mcp-session-id"]}
+        without = await http.post(running.url, json=ping, headers=accept)
+        unknown = await http.post(running.url, json=ping, headers={**accept, "Mcp-Session-Id": "x"})
+        pong = await http.post(running.url, json=ping, headers=session)
+        async with http.stream("GET", running.url, headers=session) as stream:
+            running.app.server.add_tool(lambda: "x", name="new")
+            async for line in stream.aiter_lines():
+                if line.startswith("data:"):
+                    assert "notifications/tools/list_changed" in line
+                    break
+        deleted = await http.delete(running.url, headers=session)
+        gone = await http.post(running.url, json=ping, headers=session)
+    # An unsupported requested version is answered with the version the server speaks.
+    assert opened.json()["result"]["protocolVersion"] == LEGACY
+    assert "resultType" not in opened.json()["result"]
+    assert without.status_code == 400
+    assert unknown.status_code == 404
+    assert pong.json() == {"jsonrpc": "2.0", "id": 2, "result": {}}
+    assert deleted.status_code == 204
+    assert gone.status_code == 404
+
+
+async def test_stateless_only_server_rejects_initialize() -> None:
+    async with (
+        serving(App(protocol_versions=(LATEST_PROTOCOL_VERSION,))) as live,
+        Client(HttpTransport(live.url), timeout=10, protocol_versions=[LEGACY]) as c,
+    ):
+        with pytest.raises(Exception, match="supported: 2026-07-28"):
+            await c.list_tools()

@@ -6,7 +6,7 @@ import asyncio
 import base64
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal, overload
 
@@ -35,6 +35,7 @@ from .errors import (
     UnsupportedVersionError,
 )
 from .types import (
+    LEGACY_PROTOCOL_VERSIONS,
     SUPPORTED_PROTOCOL_VERSIONS,
     AudioContent,
     CallToolResult,
@@ -149,6 +150,9 @@ class Server:
         state_secret: Key used to sign ``requestState``. Set the same secret on every
             instance behind a load balancer; a random key is used otherwise.
         state_ttl: Seconds a ``requestState`` stays valid.
+        protocol_versions: Protocol revisions to serve (default: all). Both the
+            stateless 2026-07-28 revision and the initialize-based 2025-11-25 revision
+            are served from the same registrations and endpoint.
     """
 
     def __init__(
@@ -166,6 +170,7 @@ class Server:
         page_size: int | None = None,
         state_secret: bytes | None = None,
         state_ttl: float = 600.0,
+        protocol_versions: Iterable[str] | None = None,
     ) -> None:
         if ttl_ms < 0:
             raise ValueError("ttl_ms must be >= 0")
@@ -184,6 +189,12 @@ class Server:
         self.cache_scope: CacheScope = cache_scope
         self.page_size = page_size
         self._signer = StateSigner(state_secret, state_ttl)
+        known = (*SUPPORTED_PROTOCOL_VERSIONS, *LEGACY_PROTOCOL_VERSIONS)
+        versions = tuple(dict.fromkeys(protocol_versions or known))
+        if not versions or not set(versions) <= set(known):
+            raise ValueError(f"protocol_versions must be a non-empty subset of {known}")
+        #: Protocol revisions served, newest first.
+        self.protocol_versions = tuple(v for v in known if v in versions)
         self._tools: dict[str, _ToolEntry] = {}
         self._resources: dict[str, _ResourceEntry] = {}
         self._templates: dict[str, _TemplateEntry] = {}
@@ -548,6 +559,11 @@ class Server:
             completions={} if self._completion else None,
         )
 
+    @property
+    def _stateless_versions(self) -> tuple[str, ...]:
+        """The served revisions that use per-request metadata instead of ``initialize``."""
+        return tuple(v for v in self.protocol_versions if v in SUPPORTED_PROTOCOL_VERSIONS)
+
     def _supports(self, method: str) -> bool:
         caps = self.capabilities
         group = method.split("/", 1)[0]
@@ -587,9 +603,9 @@ class Server:
             # A legacy handshake: name the versions so the client can switch.
             requested = request.params.get("protocolVersion")
             return UnsupportedVersionError(
-                "This server requires a stateless protocol version "
-                f"({', '.join(SUPPORTED_PROTOCOL_VERSIONS)}) and does not support initialize",
-                {"supported": list(SUPPORTED_PROTOCOL_VERSIONS), "requested": str(requested)},
+                "This server does not serve initialize-based protocol versions; supported: "
+                + ", ".join(self.protocol_versions),
+                {"supported": list(self.protocol_versions), "requested": str(requested)},
             )
         if not isinstance(meta, dict):
             return MCPError(INVALID_PARAMS, "Invalid params: missing '_meta'")
@@ -598,10 +614,12 @@ class Server:
             return MCPError(
                 INVALID_PARAMS, f"Invalid params: missing '_meta.{META_PROTOCOL_VERSION}'"
             )
-        if version not in SUPPORTED_PROTOCOL_VERSIONS:
+        if version not in self._stateless_versions:
+            # Versions usable in request metadata; else the initialize-based ones.
+            supported = self._stateless_versions or self.protocol_versions
             return UnsupportedVersionError(
                 "Unsupported protocol version",
-                {"supported": list(SUPPORTED_PROTOCOL_VERSIONS), "requested": version},
+                {"supported": list(supported), "requested": version},
             )
         if not isinstance(meta.get(META_CLIENT_CAPABILITIES), dict):  # pyright: ignore[reportUnknownMemberType]
             return MCPError(
@@ -713,7 +731,7 @@ class Server:
 
     async def _discover(self, ctx: Context, params: JSONObject) -> DiscoverResult:
         return DiscoverResult(
-            supported_versions=list(SUPPORTED_PROTOCOL_VERSIONS),
+            supported_versions=list(self._stateless_versions),
             capabilities=self.capabilities,
             instructions=self.instructions,
         )

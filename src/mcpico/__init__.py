@@ -3,7 +3,7 @@
 from ._client import Client, Subscription
 from ._context import Context
 from ._server import Server
-from ._transport import MemoryTransport, Transport
+from ._transport import MemoryTransport, SessionTransport, Transport
 from .errors import MCPError
 from .stdio import StdioTransport
 
@@ -13,6 +13,7 @@ __all__ = [
     "MCPError",
     "MemoryTransport",
     "Server",
+    "SessionTransport",
     "StdioTransport",
     "Subscription",
     "Transport",
