@@ -92,12 +92,14 @@ class _Endpoint:
     def _challenge(
         self, status: int, error: str | None, scopes: Iterable[str], description: str
     ) -> Response:
-        parts = [f'resource_metadata="{self.metadata_url}"'] if self.metadata_url else []
-        if error:
+        parts = (
+            [f'resource_metadata="{self.metadata_url}"'] if self.metadata_url is not None else []
+        )
+        if error is not None:
             parts.append(f'error="{error}"')
         if scope := " ".join(scopes):
             parts.append(f'scope="{scope}"')
-        if error:
+        if error is not None:
             parts.append(f'error_description="{description}"')
         return Response(
             description,

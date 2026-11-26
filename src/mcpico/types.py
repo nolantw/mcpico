@@ -255,7 +255,9 @@ class InputRequiredResult(_Result, kw_only=True, frozen=True):
     request_state: str | None = None
 
     def __post_init__(self) -> None:
-        if not self.input_requests and self.request_state is None:
+        if (self.input_requests is None or len(self.input_requests) == 0) and (
+            self.request_state is None
+        ):
             raise ValueError("needs at least one of 'input_requests' or 'request_state'")
 
 
@@ -292,7 +294,7 @@ class ListToolsResult(_CacheableResult, kw_only=True, frozen=True):
 class CallToolResult(_Result, kw_only=True, frozen=True):
     content: list[ContentBlock] = msgspec.field(default_factory=list[ContentBlock])
     structured_content: Any = None
-    is_error: bool | None = None
+    is_error: bool = False
 
 
 class Resource(_Model, kw_only=True, frozen=True):

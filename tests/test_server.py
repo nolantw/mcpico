@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, override
@@ -136,8 +137,8 @@ async def test_call_tool(server: Server) -> None:
         failed = await client.call_tool("fail")
     assert result.structured_content == {"city": "Oslo", "celsius": 20.5}
     assert progress == [(1, 2, "halfway")]
-    assert invalid.is_error
-    assert failed.is_error
+    assert invalid.is_error is True
+    assert failed.is_error is True
     assert "boom" in text(failed)
 
 
@@ -205,7 +206,7 @@ async def test_listen(server: Server) -> None:
         Client(MemoryTransport(server)) as client,
         client.listen(tools=True, prompts=True, resource_uris=["file:///hello.txt"]) as sub,
     ):
-        assert sub.acknowledged.tools_list_changed
+        assert sub.acknowledged.tools_list_changed is True
         server.notify_resource_updated("file:///hello.txt")
         server.notify_resource_updated("file:///other.txt")  # not subscribed
         server.remove_tool("fail")
@@ -375,3 +376,16 @@ async def test_http_status_of_protocol_errors(server: Server) -> None:
     assert initialize.json()["error"]["code"] == METHOD_NOT_FOUND
     assert missing.status_code == 400
     assert missing.json()["error"]["code"] == MISSING_REQUIRED_CLIENT_CAPABILITY
+
+
+def test_registration_needs_a_name() -> None:
+    server = Server("names")
+
+    def greet(name: str) -> str:
+        return f"hi {name}"
+
+    with pytest.raises(TypeError, match="pass name="):
+        server.add_tool(functools.partial(greet, "x"))
+    with pytest.raises(ValueError, match="must not be empty"):
+        server.add_tool(greet, name="")
+    assert server.add_tool(functools.partial(greet, "x"), name="hi").name == "hi"

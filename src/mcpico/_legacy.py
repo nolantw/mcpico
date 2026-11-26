@@ -101,7 +101,7 @@ class LegacySession:
             "capabilities": msgspec.to_builtins(server.capabilities),
             "serverInfo": msgspec.to_builtins(server.info),
         }
-        if server.instructions:
+        if server.instructions is not None:
             result["instructions"] = server.instructions
         return result
 
@@ -159,7 +159,7 @@ class LegacySession:
         if params.get("mode") == "url":
             params.setdefault("elicitationId", key)
         id = f"mcpico-{next(self._ids)}"
-        future: asyncio.Future[jsonrpc.Response] = asyncio.get_running_loop().create_future()
+        future: asyncio.Future[jsonrpc.Response] = asyncio.Future()
         self._pending[id] = future
         try:
             await send(jsonrpc.Request(id, str(request.get("method")), params))

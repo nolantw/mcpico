@@ -190,7 +190,7 @@ class Server:
         self.page_size = page_size
         self._signer = StateSigner(state_secret, state_ttl)
         known = (*SUPPORTED_PROTOCOL_VERSIONS, *LEGACY_PROTOCOL_VERSIONS)
-        versions = tuple(dict.fromkeys(protocol_versions or known))
+        versions = tuple(dict.fromkeys(known if protocol_versions is None else protocol_versions))
         if not versions or not set(versions) <= set(known):
             raise ValueError(f"protocol_versions must be a non-empty subset of {known}")
         #: Protocol revisions served, newest first.
@@ -286,7 +286,7 @@ class Server:
         output_schema: JSONObject | None = None,
     ) -> Tool:
         """Register a tool. See :meth:`tool`."""
-        name = name or fn.__name__
+        name = _name_of(fn, name)
         signature = inspect_function(fn, name=name, typed=input_schema is None)
         validator = Validator(input_schema) if input_schema is not None else None
         if input_schema is not None and input_schema.get("type") != "object":
@@ -373,7 +373,7 @@ class Server:
         meta: JSONObject | None = None,
     ) -> Resource | ResourceTemplate:
         """Register a resource or resource template. See :meth:`resource`."""
-        name = name or fn.__name__
+        name = _name_of(fn, name)
         description = description or description_of(fn)
         signature = inspect_function(fn, name=name)
         template = UriTemplate(uri)
@@ -471,7 +471,7 @@ class Server:
         meta: JSONObject | None = None,
     ) -> Prompt:
         """Register a prompt. See :meth:`prompt`."""
-        name = name or fn.__name__
+        name = _name_of(fn, name)
         signature = inspect_function(fn, name=name)
         arguments = [
             PromptArgument(name=p.name, required=p.default is p.empty or None)
@@ -920,6 +920,18 @@ class Server:
             from .http import serve_async
 
             await serve_async(self, **options)
+
+
+def _name_of(fn: Callable[..., Any], name: str | None) -> str:
+    """The registered name: ``name``, or the function's own name."""
+    if name is None:
+        own: object = getattr(fn, "__name__", None)
+        if not isinstance(own, str):
+            raise TypeError(f"pass name= to register {fn!r}, which has no __name__")
+        name = own
+    if not name:
+        raise ValueError("name must not be empty")
+    return name
 
 
 def _is_content(value: object) -> bool:

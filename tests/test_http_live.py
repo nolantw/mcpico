@@ -29,8 +29,7 @@ LEGACY = LEGACY_PROTOCOL_VERSIONS[0]
 def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
-        port: int = sock.getsockname()[1]
-        return port
+        return int(sock.getsockname()[1])
 
 
 class App:
@@ -179,7 +178,7 @@ async def test_disconnect_cancels_tool(running: Running) -> None:
 
 async def test_listen_and_graceful_shutdown(running: Running) -> None:
     async with client(running) as c, c.listen(tools=True) as subscription:
-        assert subscription.acknowledged.tools_list_changed
+        assert subscription.acknowledged.tools_list_changed is True
         running.app.server.add_tool(lambda: "x", name="new")
         stream = aiter(subscription)
         first = await anext(stream)

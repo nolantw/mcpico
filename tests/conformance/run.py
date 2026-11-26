@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import cast
 
 SUITE = "@modelcontextprotocol/conformance@0.2.0-alpha.12"
 REVISION = "2026-07-28"
@@ -65,8 +66,7 @@ def not_scored(out: Path) -> dict[str, str]:
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
-        port: int = s.getsockname()[1]
-        return port
+        return int(s.getsockname()[1])
 
 
 def serve_and_run(out: Path) -> tuple[int, str]:
@@ -103,7 +103,7 @@ def failed_checks(out: Path, leg: str) -> dict[str, list[str]]:
     for path in (out / leg).rglob("checks.json"):
         folder = path.parent.relative_to(out / leg).as_posix()
         scenario = re.sub(r"-\d{4}-\d\d-\d\dT[\d-]+Z$", "", folder).removeprefix("server-")
-        checks: list[dict[str, str]] = json.loads(path.read_text(encoding="utf-8"))
+        checks = cast(list[dict[str, str]], json.loads(path.read_text(encoding="utf-8")))
         failed[scenario] = [
             f"{c['id']} ({c['status'].lower()})"
             for c in checks
@@ -129,7 +129,9 @@ def report(leg: str, output: str, optional: dict[str, str], out: Path) -> None:
         if group == "required":
             for check in checks.get(name, []):
                 reason = expected.get(f"{name}:{check.split()[0]}")
-                lines.append(f"      - {check}" + (f"  deprecated: {reason}" if reason else ""))
+                lines.append(
+                    f"      - {check}" + (f"  deprecated: {reason}" if reason is not None else "")
+                )
         groups.setdefault(f"{group}, {verdict}", []).extend(lines)
     print(f"\n== {leg} leg ({len(results)} scenarios)")
     for title in sorted(groups):

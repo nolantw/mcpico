@@ -11,6 +11,8 @@ Metadata Document.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import re
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
@@ -20,7 +22,6 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import httpx2
 from authlib.common.security import generate_token
-from authlib.oauth2.rfc7636 import create_s256_code_challenge  # pyright: ignore[reportUnknownVariableType]
 
 from . import strings
 
@@ -40,7 +41,10 @@ _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _MAX_ATTEMPTS = 2
 
 
-_s256: Callable[[str], str] = create_s256_code_challenge  # pyright: ignore[reportUnknownVariableType]
+def _s256(verifier: str) -> str:
+    """The PKCE S256 code challenge for ``verifier`` (RFC 7636, section 4.2)."""
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
 class AuthorizationError(Exception):
@@ -165,7 +169,9 @@ class OAuth(httpx2.Auth):
                 raise ValueError("client_metadata_url must be an https URL with a path")
         self.authorize = authorize
         self.redirect_uri = redirect_uri
-        self.credentials = dict(credentials or {})
+        self.credentials: dict[str, ClientCredentials] = (
+            dict(credentials) if credentials is not None else {}
+        )
         self.client_metadata_url = client_metadata_url
         self.scopes = list(scopes or [])
         self.storage: TokenStorage = storage or InMemoryTokenStorage()
@@ -284,7 +290,7 @@ class OAuth(httpx2.Auth):
     def _client(self, server: _Server) -> ClientCredentials:
         if (credentials := self.credentials.get(server.issuer)) is not None:
             return credentials
-        if self.client_metadata_url and server.metadata.get(
+        if self.client_metadata_url is not None and server.metadata.get(
             "client_id_metadata_document_supported"
         ):
             return ClientCredentials(self.client_metadata_url)

@@ -41,7 +41,7 @@ class HttpTransport:
         client: httpx2.AsyncClient | None = None,
     ) -> None:
         self.url = url
-        self.headers = dict(headers or {})
+        self.headers: dict[str, str] = dict(headers) if headers is not None else {}
         self.auth = auth
         self._client = client
         self._owns_client = client is None
@@ -112,13 +112,18 @@ class HttpTransport:
         """
         if self._client is None:
             raise RuntimeError("transport not started")
-        if headers is not None and "MCP-Protocol-Version" in headers:
-            self._version = headers["MCP-Protocol-Version"]
-        headers = {**self._session_headers(), **(headers or {}), "Content-Type": "application/json"}
-        headers["Accept"] = "application/json, text/event-stream"
+        extra = dict(headers) if headers is not None else dict[str, str]()
+        if "MCP-Protocol-Version" in extra:
+            self._version = extra["MCP-Protocol-Version"]
+        all_headers = {
+            **self._session_headers(),
+            **extra,
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
         auth = self.auth if self.auth is not None else httpx2.USE_CLIENT_DEFAULT
         response = await self._client.post(
-            self.url, content=jsonrpc.encode(message), headers=headers, auth=auth
+            self.url, content=jsonrpc.encode(message), headers=all_headers, auth=auth
         )
         response.raise_for_status()
 

@@ -64,6 +64,9 @@ logger = logging.getLogger("mcpico.client")
 
 type JSONObject = dict[str, Any]
 type ElicitationHandler = Callable[[ElicitRequest], Awaitable[ElicitResult] | ElicitResult]
+# How the server is spoken to: not yet known, per-request metadata, or an
+# initialize session (2025-11-25).
+type _Era = Literal["unknown", "stateless", "session"]
 type ProgressHandler = Callable[[float, float | None, str | None], Awaitable[None] | None]
 
 _INPUT_METHODS = frozenset({"tools/call", "resources/read", "prompts/get"})
@@ -139,7 +142,7 @@ class Client:
         self._tools: dict[str, Tool] = {}
         self._started = False
         known = (*SUPPORTED_PROTOCOL_VERSIONS, *LEGACY_PROTOCOL_VERSIONS)
-        wanted = set(protocol_versions or known)
+        wanted = set(known if protocol_versions is None else protocol_versions)
         if not wanted or not wanted <= set(known):
             raise ValueError(f"protocol_versions must be a non-empty subset of {known}")
         #: Protocol revisions this client may speak, newest first.
@@ -147,8 +150,9 @@ class Client:
         stateless = [v for v in self.protocol_versions if v in SUPPORTED_PROTOCOL_VERSIONS]
         legacy = [v for v in self.protocol_versions if v in LEGACY_PROTOCOL_VERSIONS]
         self._version = stateless[0] if stateless else LATEST_PROTOCOL_VERSION
-        # None until known: whether the server is spoken to with an initialize session.
-        self._legacy: bool | None = None if stateless and legacy else not stateless
+        self._era: _Era = (
+            "unknown" if stateless and legacy else "stateless" if stateless else "session"
+        )
         self._negotiation = asyncio.Lock()
         self._initialized: JSONObject = {}
 
@@ -214,7 +218,7 @@ class Client:
                 raise ProtocolViolationError(f"malformed InputRequiredResult: {exc}") from None
             params.pop("inputResponses", None)
             params.pop("requestState", None)
-            if interim.input_requests:
+            if interim.input_requests is not None:
                 params["inputResponses"] = await self._fulfil(interim)
             if interim.request_state is not None:
                 params["requestState"] = interim.request_state
@@ -262,7 +266,7 @@ class Client:
         except UnsupportedVersionError as exc:
             choices = [v for v in self.protocol_versions if v in SUPPORTED_PROTOCOL_VERSIONS]
             version = next((v for v in choices if v in exc.supported), None)
-            if version is None or self._legacy:
+            if version is None or self._era == "session":
                 raise
             self._version = version  # retried once; a second rejection propagates
             return await self._exchange(method, params, timeout, progress)
@@ -277,11 +281,11 @@ class Client:
         request_id = next(self._ids)
         extra = {"progressToken": request_id} if progress is not None else None
         headers = self._headers(method, params)
-        if not self._legacy:
+        if self._era != "session":
             request = jsonrpc.Request(request_id, method, params | {"_meta": self._meta(extra)})
         else:
             request = jsonrpc.Request(
-                request_id, method, params | ({"_meta": extra} if extra else {})
+                request_id, method, params | ({"_meta": extra} if extra is not None else {})
             )
             if method != "initialize":
                 headers["MCP-Protocol-Version"] = self._version
@@ -309,28 +313,30 @@ class Client:
 
     async def _negotiate(self) -> None:
         """Settle the server's protocol era once: stateless, or an initialize session."""
-        if self._legacy is False or self._initialized:
+        if self._era == "stateless" or self._initialized:
             return
         async with self._negotiation:
-            if self._legacy is None:
-                self._legacy = await self._probe()
-            if self._legacy and not self._initialized:
+            if self._era == "unknown":
+                self._era = await self._probe()
+            if self._era == "session" and not self._initialized:
                 await self._initialize()
 
-    async def _probe(self) -> bool:
-        """Whether the server needs an initialize session (it does not answer discovery)."""
-        timeout = min(self.timeout or _PROBE_TIMEOUT, _PROBE_TIMEOUT)
+    async def _probe(self) -> _Era:
+        """Ask for ``server/discover``; a server that does not understand it needs a session."""
+        timeout = _PROBE_TIMEOUT if self.timeout is None else min(self.timeout, _PROBE_TIMEOUT)
         try:
             await self._round_trip("server/discover", {}, timeout, None)
         except UnsupportedVersionError as exc:
-            return any(v in LEGACY_PROTOCOL_VERSIONS for v in exc.supported)
+            legacy = any(v in LEGACY_PROTOCOL_VERSIONS for v in exc.supported)
+            return "session" if legacy else "stateless"
         except MCPError as exc:
-            return exc.code not in (HEADER_MISMATCH, MISSING_REQUIRED_CLIENT_CAPABILITY)
+            stateless = exc.code in (HEADER_MISMATCH, MISSING_REQUIRED_CLIENT_CAPABILITY)
+            return "stateless" if stateless else "session"
         except asyncio.CancelledError:
             raise
         except Exception:  # an older server may answer with anything: fall back
-            return True
-        return False
+            return "session"
+        return "stateless"
 
     async def _initialize(self) -> None:
         versions = [v for v in self.protocol_versions if v in LEGACY_PROTOCOL_VERSIONS]
@@ -387,7 +393,7 @@ class Client:
     async def discover(self) -> DiscoverResult:
         """Fetch the server's supported versions, capabilities and identity."""
         await self._negotiate()
-        if self._legacy:
+        if self._era == "session":
             result = self._initialized
             return DiscoverResult(
                 supported_versions=[self._version],
@@ -487,7 +493,7 @@ class Client:
             "ref": msgspec.to_builtins(ref),
             "argument": {"name": argument, "value": value},
         }
-        if context:
+        if context is not None:
             params["context"] = {"arguments": context}
         return _convert(
             await self.request("completion/complete", params), CompleteResult
@@ -519,7 +525,7 @@ class Client:
             resource_subscriptions=list(resource_uris) or None,
         )
         await self._negotiate()
-        if self._legacy:
+        if self._era == "session":
             raise MCPError(METHOD_NOT_FOUND, "subscriptions/listen needs protocol 2026-07-28")
         request_id = next(self._ids)
         params = {"notifications": msgspec.to_builtins(requested), "_meta": self._meta()}
@@ -561,11 +567,12 @@ class Client:
         seen: set[str] = set()
         while True:
             page = _convert(
-                await self.request(method, {"cursor": cursor} if cursor else {}), result_type
+                await self.request(method, {"cursor": cursor} if cursor is not None else {}),
+                result_type,
             )
             yield page
             cursor = page.next_cursor
-            if not cursor or cursor in seen:
+            if cursor is None or cursor in seen:
                 return
             seen.add(cursor)
 

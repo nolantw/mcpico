@@ -97,7 +97,9 @@ class ProtectedResource:
         return ResourceMetadata(
             resource=self.resource,
             authorization_servers=list(self.authorization_servers),
-            scopes_supported=list(self.scopes_supported) if self.scopes_supported else None,
+            scopes_supported=list(self.scopes_supported)
+            if self.scopes_supported is not None
+            else None,
             resource_name=self.resource_name,
             resource_documentation=self.resource_documentation,
         )

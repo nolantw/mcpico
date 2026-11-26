@@ -71,12 +71,13 @@ async def run(url: str, scenario: str, context: dict[str, Any]) -> None:
         async with Client(transport, elicitation=answer) as client:
             await client.discover()
             tools = await client.list_tools()
-            calls = cast(list[dict[str, Any]], context.get("toolCalls")) or [
-                {"name": tool.name, "arguments": sample(tool.input_schema)} for tool in tools
-            ]
+            listed = [{"name": t.name, "arguments": sample(t.input_schema)} for t in tools]
+            requested = cast(list[dict[str, Any]] | None, context.get("toolCalls"))
+            calls = requested if requested is not None else listed
             for call in calls:
                 try:
-                    await client.call_tool(call["name"], call.get("arguments") or {})
+                    arguments = cast(JSONObject, call.get("arguments", {}))
+                    await client.call_tool(call["name"], arguments)
                 except MCPError as exc:
                     print(f"{call['name']}: {exc}", file=sys.stderr)
             if scenario == "http-standard-headers":
