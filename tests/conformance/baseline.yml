@@ -1,0 +1,35 @@
+# Scenarios of the 2026-07-28 requirement set that MCPico is expected to fail, because
+# they depend on features the 2026-07-28 revision deprecates (see its changelog). MCPico
+# does not implement deprecated features. Each entry gives the dependency.
+server:
+  - input-required-result-basic-sampling # deprecated: Sampling (SEP-2577)
+  - input-required-result-basic-list-roots # deprecated: Roots (SEP-2577)
+  - input-required-result-multiple-input-requests # deprecated: Sampling and Roots (SEP-2577)
+  - input-required-result-capability-check # deprecated: needs a Sampling input request (SEP-2577)
+  # This one check expects the missing capability to be Sampling; the rest of the
+  # scenario stays enforced.
+  - server-stateless:sep-2575-server-rejects-undeclared-capability # deprecated: Sampling (SEP-2577)
+client:
+  # These authorization servers register clients only through Dynamic Client
+  # Registration (deprecated, PR #2858); MCPico registers with pre-registered
+  # credentials or a Client ID Metadata Document.
+  - auth/metadata-default # deprecated: Dynamic Client Registration
+  - auth/metadata-var1 # deprecated: Dynamic Client Registration
+  - auth/metadata-var2 # deprecated: Dynamic Client Registration
+  - auth/metadata-var3 # deprecated: Dynamic Client Registration
+  - auth/scope-from-www-authenticate # deprecated: Dynamic Client Registration
+  - auth/scope-from-scopes-supported # deprecated: Dynamic Client Registration
+  - auth/scope-omitted-when-undefined # deprecated: Dynamic Client Registration
+  - auth/scope-step-up # deprecated: Dynamic Client Registration
+  - auth/scope-retry-limit # deprecated: Dynamic Client Registration
+  - auth/token-endpoint-auth-basic # deprecated: Dynamic Client Registration
+  - auth/token-endpoint-auth-post # deprecated: Dynamic Client Registration
+  - auth/token-endpoint-auth-none # deprecated: Dynamic Client Registration
+  - auth/offline-access-not-supported # deprecated: Dynamic Client Registration
+  - auth/authorization-server-migration # deprecated: Dynamic Client Registration
+  - auth/iss-supported # deprecated: Dynamic Client Registration
+  - auth/iss-not-advertised # deprecated: Dynamic Client Registration
+  - auth/iss-supported-missing # deprecated: Dynamic Client Registration
+  - auth/iss-wrong-issuer # deprecated: Dynamic Client Registration
+  - auth/iss-unexpected # deprecated: Dynamic Client Registration
+  - auth/iss-normalized # deprecated: Dynamic Client Registration
