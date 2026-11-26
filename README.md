@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/public/icon.svg" width="88" height="88" alt="">
+  <img src="https://raw.githubusercontent.com/nolantw/mcpico/main/docs/public/icon.svg" width="88" height="88" alt="">
 </p>
 
 <h1 align="center">MCPico</h1>
@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="#install">Install</a>&nbsp;&nbsp;&nbsp;
-  <a href="docs">Documentation</a>
+  <a href="https://github.com/nolantw/mcpico/tree/main/docs">Documentation</a>
 </p>
 
 ---
@@ -324,7 +324,7 @@ uv run pytest
 ```
 
 The documentation site, with an API reference generated from the docstrings, is in
-[`docs/`](docs).
+[`docs/`](https://github.com/nolantw/mcpico/tree/main/docs).
 
 ## License
 
