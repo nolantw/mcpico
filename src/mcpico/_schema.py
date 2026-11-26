@@ -39,7 +39,7 @@ class Validator:
     __slots__ = ("_validator", "schema")
 
     def __init__(self, schema: JSONObject | bool) -> None:
-        if not isinstance(schema, bool | dict):  # pyright: ignore[reportUnnecessaryIsInstance]
+        if not isinstance(schema, (bool, dict)):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise SchemaError("a JSON Schema must be an object or a boolean")
         _check_bounds(schema)
         try:

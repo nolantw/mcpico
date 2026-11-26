@@ -18,7 +18,8 @@ from mcpico.types import LATEST_PROTOCOL_VERSION, CallToolResult, JSONObject, Te
 def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+        port: int = sock.getsockname()[1]
+        return port
 
 
 class App:

@@ -73,7 +73,7 @@ async def run_asgi(
     finally:
         if not task.done():
             before_stop()
-            granian.stop()
+            granian.stop()  # type: ignore[no-untyped-call]
             try:
                 async with asyncio.timeout(_SHUTDOWN_TIMEOUT):
                     await asyncio.shield(task)

@@ -81,7 +81,8 @@ def header_params(input_schema: JSONObject) -> list[HeaderParam]:
             elif key in _SCHEMA_KEYWORDS:
                 walk(value, None)
             elif key in _SCHEMA_LIST_KEYWORDS and isinstance(value, list):
-                for sub in cast(list[Any], value):
+                items = cast(list[object], value)
+                for sub in items:
                     walk(sub, None)
             elif key in _SCHEMA_MAP_KEYWORDS and (defs := as_object(value)) is not None:
                 for sub in defs.values():

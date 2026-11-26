@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, override
 
 __all__ = [
     "HEADER_MISMATCH",
@@ -43,6 +43,7 @@ class MCPError(Exception):
         self.message = message
         self.data = data
 
+    @override
     def __repr__(self) -> str:
         return f"{type(self).__name__}(code={self.code}, message={self.message!r})"
 

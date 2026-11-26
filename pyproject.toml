@@ -43,6 +43,10 @@ dev = [
     "hypothesis>=6.120",
     "pyright>=1.1.400",
     "ruff>=0.11",
+    "mypy>=2.4.1",
+    "pyrefly>=1.5.0",
+    "ty>=0.0.111",
+    "types-authlib>=1.9.10.20261123",
 ]
 
 [build-system]
@@ -72,3 +76,40 @@ venv = ".venv"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+
+[tool.mypy]
+files = ["src", "tests"]
+python_version = "3.12"
+strict = true
+strict_bytes = true
+warn_unreachable = true
+local_partial_types = true
+enable_error_code = [
+    "deprecated",
+    "exhaustive-match",
+    "explicit-override",
+    "ignore-without-code",
+    "mutable-override",
+    "possibly-undefined",
+    "redundant-expr",
+    "redundant-self",
+    "truthy-bool",
+    "truthy-iterable",
+    "unimported-reveal",
+    "unused-awaitable",
+    "unused-ignore",
+]
+
+[tool.pyrefly]
+project-includes = ["src", "tests"]
+python-version = "3.12"
+preset = "strict"
+
+[tool.ty.environment]
+python-version = "3.12"
+
+[tool.ty.src]
+include = ["src", "tests"]
+
+[tool.ty.rules]
+all = "error"

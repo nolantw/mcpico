@@ -283,7 +283,7 @@ def test_registration(server: Server) -> None:
     replaced = server.add_tool(lambda: "x", name="add")
     assert server.get_tool("add") == replaced
     with pytest.raises(TypeError, match="uid"):
-        server.add_resource(lambda other: "x", "users://{uid}/x")  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+        server.add_resource(lambda other: "x", "users://{uid}/x")  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]  # pyrefly: ignore[implicit-any-lambda]
     with pytest.raises(ValueError, match="x-mcp-header"):
         server.add_tool(
             lambda: "x",

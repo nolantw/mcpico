@@ -182,14 +182,15 @@ class StdioTransport:
             case jsonrpc.Response(id=id):
                 target = id
             case jsonrpc.Notification(method="notifications/progress", params=params):
-                target = self._progress.get(params.get("progressToken"))  # pyright: ignore[reportArgumentType]
+                token = params.get("progressToken")
+                target = self._progress.get(token) if jsonrpc.is_request_id(token) else None
             case jsonrpc.Notification(params=params):
-                meta = params.get("_meta")
-                target = meta.get(_SUBSCRIPTION_ID) if isinstance(meta, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+                meta = jsonrpc.as_object(params.get("_meta")) or {}
+                target = meta.get(_SUBSCRIPTION_ID)
             case jsonrpc.Request():
                 logger.warning("ignoring request from server: servers must not send requests")
                 return
-        queue = self._streams.get(target)  # pyright: ignore[reportArgumentType]
+        queue = self._streams.get(target) if jsonrpc.is_request_id(target) else None
         if queue is None:
             logger.debug("dropping unrelated message: %r", message)
             return

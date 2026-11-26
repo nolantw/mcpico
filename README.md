@@ -255,6 +255,9 @@ uv sync --all-extras
 uv run ruff format --check .
 uv run ruff check .
 uv run pyright
+uv run mypy
+uv run pyrefly check
+uv run ty check  # advisory
 uv run pytest
 ```
 

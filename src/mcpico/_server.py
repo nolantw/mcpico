@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import binascii
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable
@@ -368,6 +367,7 @@ class Server:
         signature = inspect_function(fn, name=name)
         template = UriTemplate(uri)
         params = {p.name for p in signature.params}
+        entry: Resource | ResourceTemplate
         if template.is_template:
             required = {p.name for p in signature.params if p.default is p.empty}
             if not required <= set(template.variables) or not set(template.variables) <= params:
@@ -696,7 +696,7 @@ class Server:
                 start = int(base64.urlsafe_b64decode(str(cursor)).decode())
                 if start < 0:
                     raise ValueError
-            except (ValueError, binascii.Error, UnicodeDecodeError):
+            except ValueError:  # includes binascii.Error and UnicodeDecodeError
                 raise MCPError(INVALID_PARAMS, "Invalid params: invalid cursor") from None
         if self.page_size is None:
             return (items if start == 0 else items[start:]), None
@@ -750,7 +750,7 @@ class Server:
         if isinstance(value, CallToolResult | InputRequiredResult):
             return value
         if not entry.structured and (
-            isinstance(value, str | list) or value is None or _is_content(value)
+            isinstance(value, (str, list)) or value is None or _is_content(value)
         ):
             return CallToolResult(content=_content(value))
         structured = msgspec.to_builtins(value)
@@ -779,8 +779,9 @@ class Server:
         uri = params.get("uri")
         if not isinstance(uri, str):
             raise MCPError(INVALID_PARAMS, "Invalid params: 'uri' must be a string")
+        arguments: JSONObject = {}
         if (static := self._resources.get(uri)) is not None:
-            signature, arguments, mime_type = static.signature, {}, static.resource.mime_type
+            signature, mime_type = static.signature, static.resource.mime_type
         else:
             for entry in self._templates.values():
                 if (variables := entry.uri_template.match(uri)) is not None:
@@ -829,7 +830,7 @@ class Server:
         context = jsonrpc.as_object(params.get("context") or {}) or {}
         other = msgspec.convert(context.get("arguments") or {}, dict[str, str])
         value = self._completion(ref, name, str(argument.get("value", "")), other)
-        if not isinstance(value, list | Completion):
+        if not isinstance(value, (list, Completion)):
             value = await value
         if isinstance(value, list):
             value = Completion(
