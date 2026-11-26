@@ -1,0 +1,445 @@
+"""The MCP client."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import itertools
+import logging
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
+from contextlib import asynccontextmanager
+from typing import Any, Literal, Self
+
+import msgspec
+
+from . import _jsonrpc as jsonrpc
+from ._headers import encode_value, header_params
+from ._schema import SchemaError, Validator
+from ._transport import Transport
+from .errors import (
+    HEADER_MISMATCH,
+    ConnectionClosedError,
+    MCPError,
+    ProtocolViolationError,
+    RequestTimeoutError,
+)
+from .types import (
+    LATEST_PROTOCOL_VERSION,
+    CallToolResult,
+    ClientCapabilities,
+    CompleteResult,
+    Completion,
+    DiscoverResult,
+    ElicitationCapability,
+    ElicitRequest,
+    ElicitResult,
+    GetPromptResult,
+    Implementation,
+    InputRequiredResult,
+    ListPromptsResult,
+    ListResourcesResult,
+    ListResourceTemplatesResult,
+    ListToolsResult,
+    Notification,
+    Prompt,
+    PromptReference,
+    ReadResourceResult,
+    Resource,
+    ResourceTemplate,
+    ResourceTemplateReference,
+    SubscriptionFilter,
+    Tool,
+)
+
+__all__ = ["Client", "Subscription"]
+
+logger = logging.getLogger("mcpico.client")
+
+type JSONObject = dict[str, Any]
+type ElicitationHandler = Callable[[ElicitRequest], Awaitable[ElicitResult] | ElicitResult]
+type ProgressHandler = Callable[[float, float | None, str | None], Awaitable[None] | None]
+
+_INPUT_METHODS = frozenset({"tools/call", "resources/read", "prompts/get"})
+_NAME_PARAM = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+
+
+class Subscription:
+    """An open ``subscriptions/listen`` stream. Iterate it to receive notifications."""
+
+    def __init__(
+        self, acknowledged: SubscriptionFilter, stream: AsyncIterator[Notification]
+    ) -> None:
+        #: The notification types the server agreed to send.
+        self.acknowledged = acknowledged
+        self._stream = stream
+
+    def __aiter__(self) -> AsyncIterator[Notification]:
+        return self._stream
+
+
+class Client:
+    """A client for one MCP server, reached through a :class:`~mcpico.Transport`.
+
+    Use it as an async context manager::
+
+        async with Client(StdioTransport("python", ["server.py"])) as client:
+            tools = await client.list_tools()
+            result = await client.call_tool("add", {"a": 1, "b": 2})
+
+    Args:
+        transport: How to reach the server.
+        name: Client name sent with every request.
+        version: Client version sent with every request.
+        elicitation: Called when the server needs user input. Declares the
+            elicitation capability when given.
+        elicitation_modes: Elicitation modes the handler supports.
+        timeout: Default seconds to wait for a response (``None``: forever).
+        max_input_rounds: Most retries with user input for one call.
+    """
+
+    def __init__(
+        self,
+        transport: Transport,
+        *,
+        name: str = "mcpico",
+        version: str = "0.0.0",
+        elicitation: ElicitationHandler | None = None,
+        elicitation_modes: Iterable[Literal["form", "url"]] = ("form",),
+        timeout: float | None = 60.0,
+        max_input_rounds: int = 8,
+    ) -> None:
+        self.transport = transport
+        self.info = Implementation(name=name, version=version)
+        self.timeout = timeout
+        self.max_input_rounds = max_input_rounds
+        self._elicitation = elicitation
+        modes = set(elicitation_modes)
+        self.capabilities = ClientCapabilities(
+            elicitation=ElicitationCapability(
+                form={} if "form" in modes else None, url={} if "url" in modes else None
+            )
+            if elicitation is not None
+            else None
+        )
+        self._ids = itertools.count(1)
+        self._tools: dict[str, Tool] = {}
+        self._started = False
+
+    async def __aenter__(self) -> Self:
+        await self.transport.start()
+        self._started = True
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        self._started = False
+        await self.transport.close()
+
+    # --- Low-level request API ----------------------------------------------------------
+
+    def _meta(self, extra: JSONObject | None = None) -> JSONObject:
+        meta: JSONObject = {
+            "io.modelcontextprotocol/protocolVersion": LATEST_PROTOCOL_VERSION,
+            "io.modelcontextprotocol/clientInfo": msgspec.to_builtins(self.info),
+            "io.modelcontextprotocol/clientCapabilities": msgspec.to_builtins(self.capabilities),
+        }
+        return meta | (extra or {})
+
+    def _headers(self, method: str, params: JSONObject) -> dict[str, str]:
+        if not self.transport.uses_http_headers:
+            return {}
+        headers: dict[str, str] = {}
+        if (field := _NAME_PARAM.get(method)) is not None and isinstance(params.get(field), str):
+            headers["Mcp-Name"] = encode_value(params[field])
+        if method == "tools/call" and (tool := self._tools.get(params.get("name", ""))) is not None:
+            for param in header_params(tool.input_schema):
+                value = param.lookup(params.get("arguments"))
+                if isinstance(value, str | int | bool):
+                    headers[param.header] = encode_value(value)
+        return headers
+
+    async def request(
+        self,
+        method: str,
+        params: JSONObject | None = None,
+        *,
+        timeout: float | None = None,
+        progress: ProgressHandler | None = None,
+    ) -> JSONObject:
+        """Send a request, completing any input rounds, and return the raw result.
+
+        ``timeout`` applies to each round trip; ``None`` uses the client's default.
+        """
+        if not self._started:
+            raise RuntimeError("use the client as an async context manager first")
+        params = dict(params or {})
+        timeout = timeout if timeout is not None else self.timeout
+        for _ in range(self.max_input_rounds + 1):
+            result = await self._round_trip(method, params, timeout, progress)
+            kind = result.get("resultType", "complete")
+            if kind == "complete":
+                return result
+            if kind != "input_required" or method not in _INPUT_METHODS:
+                raise ProtocolViolationError(f"unexpected resultType {kind!r} for {method}")
+            try:
+                interim = msgspec.convert(result, InputRequiredResult)
+            except (msgspec.ValidationError, ValueError) as exc:
+                raise ProtocolViolationError(f"malformed InputRequiredResult: {exc}") from None
+            params.pop("inputResponses", None)
+            params.pop("requestState", None)
+            if interim.input_requests:
+                params["inputResponses"] = await self._fulfil(interim)
+            if interim.request_state is not None:
+                params["requestState"] = interim.request_state
+        raise MCPError(-32603, f"{method} still needs input after {self.max_input_rounds} rounds")
+
+    async def _fulfil(self, interim: InputRequiredResult) -> JSONObject:
+        responses: JSONObject = {}
+        for key, request in (interim.input_requests or {}).items():
+            if request.method != "elicitation/create" or self._elicitation is None:
+                raise ProtocolViolationError(
+                    f"server asked for undeclared capability {request.method!r}"
+                )
+            try:
+                elicit = msgspec.convert(request.params, ElicitRequest)
+            except (msgspec.ValidationError, ValueError) as exc:
+                raise ProtocolViolationError(f"malformed elicitation request: {exc}") from None
+            cap = self.capabilities.elicitation
+            if cap is None or (cap.url if elicit.mode == "url" else cap.form) is None:
+                raise ProtocolViolationError(
+                    f"server used unsupported {elicit.mode} mode elicitation"
+                )
+            answer = self._elicitation(elicit)
+            if inspect.isawaitable(answer):
+                answer = await answer
+            if answer.action == "accept" and elicit.requested_schema is not None:
+                try:
+                    errors = Validator(elicit.requested_schema).errors(answer.content or {})
+                except SchemaError as exc:
+                    raise ProtocolViolationError(f"server sent an invalid schema: {exc}") from None
+                if errors:
+                    raise ValueError(f"elicitation answer does not match the schema: {errors}")
+            responses[key] = msgspec.to_builtins(answer)
+        return responses
+
+    async def _round_trip(
+        self,
+        method: str,
+        params: JSONObject,
+        timeout: float | None,
+        progress: ProgressHandler | None,
+    ) -> JSONObject:
+        request_id = next(self._ids)
+        extra = {"progressToken": request_id} if progress is not None else None
+        request = jsonrpc.Request(request_id, method, params | {"_meta": self._meta(extra)})
+        headers = self._headers(method, params)
+        try:
+            async with asyncio.timeout(timeout):
+                async with self.transport.send(request, headers) as stream:
+                    async for message in stream:
+                        if isinstance(message, jsonrpc.Response):
+                            if message.error is not None:
+                                raise message.error
+                            assert message.result is not None
+                            return message.result
+                        if message.method == "notifications/progress" and progress is not None:
+                            p = message.params
+                            outcome = progress(
+                                p.get("progress", 0), p.get("total"), p.get("message")
+                            )
+                            if inspect.isawaitable(outcome):
+                                await outcome
+        except TimeoutError:
+            raise RequestTimeoutError(f"{method} timed out after {timeout} seconds") from None
+        raise ConnectionClosedError(f"no response to {method}")
+
+    # --- Server discovery ---------------------------------------------------------------
+
+    async def discover(self) -> DiscoverResult:
+        """Fetch the server's supported versions, capabilities and identity."""
+        return _convert(await self.request("server/discover"), DiscoverResult)
+
+    # --- Tools --------------------------------------------------------------------------
+
+    async def list_tools(self) -> list[Tool]:
+        """List all tools, following pagination."""
+        tools: list[Tool] = []
+        async for page in self._pages("tools/list", ListToolsResult):
+            tools.extend(page.tools)
+        if self.transport.uses_http_headers:
+            tools = [tool for tool in tools if _valid_header_tool(tool)]
+        self._tools = {tool.name: tool for tool in tools}
+        return tools
+
+    async def call_tool(
+        self,
+        name: str,
+        arguments: JSONObject | None = None,
+        *,
+        timeout: float | None = None,
+        progress: ProgressHandler | None = None,
+    ) -> CallToolResult:
+        """Call a tool. Tool failures come back with ``is_error=True``, not as exceptions."""
+        params: JSONObject = {"name": name, "arguments": arguments or {}}
+        try:
+            raw = await self.request("tools/call", params, timeout=timeout, progress=progress)
+        except MCPError as exc:
+            if exc.code != HEADER_MISMATCH or not self.transport.uses_http_headers:
+                raise
+            await self.list_tools()  # the tool's x-mcp-header annotations may have changed
+            raw = await self.request("tools/call", params, timeout=timeout, progress=progress)
+        result = _convert(raw, CallToolResult)
+        tool = self._tools.get(name)
+        if tool is not None and tool.output_schema is not None and not result.is_error:
+            errors = Validator(tool.output_schema).errors(result.structured_content)
+            if errors:
+                raise ProtocolViolationError(
+                    f"tool {name!r} returned invalid structured content: {errors}"
+                )
+        return result
+
+    # --- Resources ----------------------------------------------------------------------
+
+    async def list_resources(self) -> list[Resource]:
+        """List all resources, following pagination."""
+        return [
+            r
+            async for page in self._pages("resources/list", ListResourcesResult)
+            for r in page.resources
+        ]
+
+    async def list_resource_templates(self) -> list[ResourceTemplate]:
+        """List all resource templates, following pagination."""
+        pages = self._pages("resources/templates/list", ListResourceTemplatesResult)
+        return [t async for page in pages for t in page.resource_templates]
+
+    async def read_resource(self, uri: str, *, timeout: float | None = None) -> ReadResourceResult:
+        return _convert(
+            await self.request("resources/read", {"uri": uri}, timeout=timeout), ReadResourceResult
+        )
+
+    # --- Prompts ------------------------------------------------------------------------
+
+    async def list_prompts(self) -> list[Prompt]:
+        """List all prompts, following pagination."""
+        return [
+            p async for page in self._pages("prompts/list", ListPromptsResult) for p in page.prompts
+        ]
+
+    async def get_prompt(
+        self,
+        name: str,
+        arguments: dict[str, str] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> GetPromptResult:
+        params: JSONObject = {"name": name, "arguments": arguments or {}}
+        return _convert(await self.request("prompts/get", params, timeout=timeout), GetPromptResult)
+
+    # --- Completion ---------------------------------------------------------------------
+
+    async def complete(
+        self,
+        ref: PromptReference | ResourceTemplateReference,
+        argument: str,
+        value: str,
+        context: dict[str, str] | None = None,
+    ) -> Completion:
+        """Ask for completions of a prompt or resource template argument."""
+        params: JSONObject = {
+            "ref": msgspec.to_builtins(ref),
+            "argument": {"name": argument, "value": value},
+        }
+        if context:
+            params["context"] = {"arguments": context}
+        return _convert(
+            await self.request("completion/complete", params), CompleteResult
+        ).completion
+
+    # --- Subscriptions ------------------------------------------------------------------
+
+    @asynccontextmanager
+    async def listen(
+        self,
+        *,
+        tools: bool = False,
+        prompts: bool = False,
+        resources: bool = False,
+        resource_uris: Iterable[str] = (),
+    ) -> AsyncGenerator[Subscription]:
+        """Open a change-notification stream::
+
+            async with client.listen(tools=True) as subscription:
+                async for notification in subscription:
+                    ...
+
+        The stream ends when the context exits or the server closes it.
+        """
+        requested = SubscriptionFilter(
+            tools_list_changed=tools or None,
+            prompts_list_changed=prompts or None,
+            resources_list_changed=resources or None,
+            resource_subscriptions=list(resource_uris) or None,
+        )
+        request_id = next(self._ids)
+        params = {"notifications": msgspec.to_builtins(requested), "_meta": self._meta()}
+        request = jsonrpc.Request(request_id, "subscriptions/listen", params)
+        async with self.transport.send(request, {}) as stream:
+            iterator = aiter(stream)
+            try:
+                async with asyncio.timeout(self.timeout):
+                    first = await anext(iterator)
+            except StopAsyncIteration:
+                raise ConnectionClosedError("subscription closed before acknowledgement") from None
+            if isinstance(first, jsonrpc.Response):
+                if first.error is not None:
+                    raise first.error
+                raise ProtocolViolationError("subscription ended before acknowledgement")
+            if first.method != "notifications/subscriptions/acknowledged":
+                raise ProtocolViolationError(f"expected acknowledgement, got {first.method}")
+            acknowledged = _convert(first.params.get("notifications") or {}, SubscriptionFilter)
+
+            async def notifications() -> AsyncIterator[Notification]:
+                async for message in iterator:
+                    if isinstance(message, jsonrpc.Response):
+                        if message.error is not None:
+                            raise message.error
+                        return
+                    if message.method == "notifications/cancelled":
+                        continue  # the server is closing; its response follows
+                    params = {k: v for k, v in message.params.items() if k != "_meta"}
+                    yield Notification(method=message.method, params=params)
+
+            yield Subscription(acknowledged, notifications())
+
+    # --- Helpers ------------------------------------------------------------------------
+
+    async def _pages[
+        R: ListToolsResult | ListResourcesResult | ListResourceTemplatesResult | ListPromptsResult
+    ](self, method: str, result_type: type[R]) -> AsyncIterator[R]:
+        cursor: str | None = None
+        seen: set[str] = set()
+        while True:
+            page = _convert(
+                await self.request(method, {"cursor": cursor} if cursor else {}), result_type
+            )
+            yield page
+            cursor = page.next_cursor
+            if not cursor or cursor in seen:
+                return
+            seen.add(cursor)
+
+
+def _convert[T](raw: Any, tp: type[T]) -> T:
+    try:
+        return msgspec.convert(raw, tp)
+    except (msgspec.ValidationError, ValueError) as exc:
+        raise ProtocolViolationError(f"malformed {tp.__name__}: {exc}") from None
+
+
+def _valid_header_tool(tool: Tool) -> bool:
+    try:
+        header_params(tool.input_schema)
+    except ValueError as exc:
+        logger.warning("ignoring tool %r with invalid x-mcp-header: %s", tool.name, exc)
+        return False
+    return True

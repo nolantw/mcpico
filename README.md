@@ -1,0 +1,264 @@
+# MCPico
+
+A small, fully typed Python SDK for the [Model Context Protocol](https://modelcontextprotocol.io),
+implementing protocol revision **2026-07-28**: client and server, over stdio and Streamable HTTP,
+with OAuth 2.1 authorization.
+
+```python
+from mcpico import Server
+
+server = Server("demo")
+
+
+@server.tool
+def add(a: int, b: int = 0) -> int:
+    """Add two numbers."""
+    return a + b
+
+
+server.run()  # stdio; server.run("http", port=8000) for Streamable HTTP
+```
+
+Input and output schemas come from type hints, docstrings become descriptions, and arguments are
+validated before your function runs.
+
+## Install
+
+```console
+pip install mcpico            # core and stdio
+pip install "mcpico[http]"    # Streamable HTTP (client and server)
+pip install "mcpico[auth]"    # OAuth 2.1
+```
+
+Python 3.12 or newer.
+
+## Servers
+
+### Tools
+
+```python
+from typing import Annotated
+
+import msgspec
+
+from mcpico import Context, Server
+
+server = Server("weather", "1.0", instructions="Forecasts for European cities.")
+
+
+class Forecast(msgspec.Struct):
+    city: str
+    celsius: float
+
+
+@server.tool
+async def forecast(
+    city: Annotated[str, msgspec.Meta(description="City name")], ctx: Context
+) -> Forecast:
+    """Tomorrow's forecast."""
+    await ctx.report_progress(1, 2, "fetching")
+    return Forecast(city, 21.5)
+```
+
+- Parameters annotated with `Context` are injected rather than exposed to clients.
+- Functions returning `str`, content blocks or `None` produce plain content. Anything else is
+  structured content, with an output schema derived from the return type.
+- Exceptions become tool errors (`isError: true`) that the model can see.
+- Pass `input_schema=` or `output_schema=` to use hand-written JSON Schemas instead.
+
+### Resources and prompts
+
+```python
+@server.resource("file:///readme.txt", mime_type="text/plain")
+def readme() -> str:
+    return "Hello"
+
+
+@server.resource("users://{user_id}/avatar", mime_type="image/png")
+def avatar(user_id: int) -> bytes:  # bytes are sent as a blob
+    ...
+
+
+@server.prompt
+def review(code: str, language: str = "python") -> str:
+    """Review some code."""
+    return f"Please review this {language} code:\n\n{code}"
+```
+
+URIs containing `{variable}` (one path segment) or `{+variable}` (any text) register templates.
+
+### Asking the user
+
+A tool, resource or prompt can ask the client for input. The server holds no session for this:
+it returns the question, and the client retries the request with the answer. The handler then
+runs again from the start, and `elicit` calls that were already answered return their answers.
+
+```python
+@server.tool
+def delete_project(name: str, ctx: Context) -> str:
+    answer = ctx.elicit(
+        f"Really delete {name}?",
+        {"type": "object", "properties": {"confirm": {"type": "boolean"}}},
+    )
+    if answer.action != "accept" or not (answer.content or {}).get("confirm"):
+        return "Kept."
+    ...
+    return "Deleted."
+```
+
+Code before an `elicit` call can run more than once, so keep side effects after the last one.
+`ctx.elicit_url(...)` sends the user to a URL instead. The state carried between rounds is signed,
+bound to the request and the caller, and expires. Pass `state_secret=` to `Server` when several
+processes serve the same clients.
+
+### Change notifications
+
+```python
+server.add_tool(some_function)  # clients listening for tool changes are told
+server.notify_resource_updated("file:///readme.txt")
+```
+
+### Running
+
+```python
+server.run()  # stdio
+server.run("http", host="127.0.0.1", port=8000)  # Streamable HTTP, on Granian
+```
+
+Inside an existing event loop, use `await server.serve(...)` and cancel the task to stop. The HTTP
+server shuts down gracefully: it ends open subscription streams and finishes in-flight requests.
+`mcpico.http.serve_async` also takes `ready=` (an `asyncio.Event` set once the server accepts
+connections) and `ssl_cert`/`ssl_key` for HTTPS.
+
+For other deployments, `create_app` returns a standard ASGI application:
+
+```python
+from mcpico.http import create_app
+
+app = create_app(server, allowed_origins=["https://app.example.com"])
+```
+
+```console
+granian --interface asgi --workers 4 myserver:app
+```
+
+Requests are independent, so workers share nothing but a common `state_secret`. Change
+notifications reach only subscribers connected to the same process.
+Browser requests from origins other than localhost are rejected unless listed in
+`allowed_origins`.
+
+## Clients
+
+```python
+import asyncio
+
+from mcpico import Client, StdioTransport
+
+
+async def main() -> None:
+    async with Client(StdioTransport("python", ["server.py"])) as client:
+        tools = await client.list_tools()
+        result = await client.call_tool("add", {"a": 1, "b": 2})
+        print(result.structured_content)
+
+
+asyncio.run(main())
+```
+
+Over HTTP:
+
+```python
+from mcpico.http import HttpTransport
+
+client = Client(HttpTransport("https://mcp.example.com/mcp"))
+```
+
+The client handles pagination, validates structured results against the tool's output schema,
+and supports progress callbacks and per-request timeouts. A timeout or a cancelled task cancels
+the request on the server too.
+
+```python
+from mcpico.types import ElicitRequest, ElicitResult
+
+
+async def ask(request: ElicitRequest) -> ElicitResult:
+    print(request.message)
+    return ElicitResult(action="accept", content={"confirm": True})
+
+
+async with Client(transport, elicitation=ask) as client:
+    await client.call_tool("delete_project", {"name": "old"}, timeout=30, progress=print)
+
+    async with client.listen(tools=True) as subscription:
+        async for notification in subscription:
+            print(notification.method)
+```
+
+## Authorization
+
+A server checks bearer tokens and publishes its Protected Resource Metadata:
+
+```python
+from mcpico.auth import ProtectedResource
+from mcpico.auth.jwt import JWTVerifier
+
+auth = ProtectedResource(
+    verifier=JWTVerifier(
+        issuer="https://auth.example.com",
+        audience="https://mcp.example.com/mcp",
+        jwks_uri="https://auth.example.com/.well-known/jwks.json",
+    ),
+    resource="https://mcp.example.com/mcp",
+    authorization_servers=("https://auth.example.com",),
+    required_scopes=("mcp",),
+)
+server.run("http", host="0.0.0.0", port=8000, auth=auth)
+```
+
+Handlers read the validated token from `ctx.access_token`, and can raise
+`InsufficientScopeError(["admin"])` to ask the client to step up. Implement `TokenVerifier` to
+validate tokens some other way, such as introspection.
+
+A client uses `OAuth`, an `httpx2.Auth`. It discovers the authorization server, runs the
+authorization code flow with PKCE, and refreshes tokens:
+
+```python
+from mcpico.auth.client import ClientCredentials, OAuth
+
+
+async def authorize(url: str) -> str:
+    """Open ``url`` in a browser and return the URL the user was redirected to."""
+    ...
+
+
+oauth = OAuth(
+    authorize=authorize,
+    redirect_uri="http://localhost:8765/callback",
+    credentials={"https://auth.example.com": ClientCredentials("my-client-id")},
+)
+client = Client(HttpTransport("https://mcp.example.com/mcp", auth=oauth))
+```
+
+Without `authorize`, the client credentials grant is used. Instead of pre-registered credentials,
+`client_metadata_url=` identifies the client with a Client ID Metadata Document.
+
+## Scope
+
+MCPico implements the current protocol revision only. Features the specification deprecates or
+removed are not provided, and neither are earlier revisions: sessions, the initialization
+handshake, server-to-client requests, roots, sampling, logging and dynamic client registration.
+
+## Development
+
+```console
+uv sync --all-extras
+uv run ruff format --check .
+uv run ruff check .
+uv run pyright
+uv run pytest
+```
+
+
+## License
+
+MIT

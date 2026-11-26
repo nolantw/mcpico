@@ -1,0 +1,295 @@
+"""Server and client behaviour, end to end over the in-memory transport."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Annotated, Any
+
+import msgspec
+import pytest
+
+from mcpico import Client, Context, MCPError, MemoryTransport, Server
+from mcpico import _jsonrpc as jsonrpc
+from mcpico.errors import (
+    INVALID_PARAMS,
+    METHOD_NOT_FOUND,
+    MissingCapabilityError,
+    UnsupportedVersionError,
+)
+from mcpico.types import (
+    LATEST_PROTOCOL_VERSION,
+    CallToolResult,
+    ElicitRequest,
+    ElicitResult,
+    ElicitValue,
+    JSONObject,
+    PromptReference,
+    ResourceTemplateReference,
+    TextContent,
+)
+
+
+class Weather(msgspec.Struct):
+    city: str
+    celsius: float
+
+
+def make_server() -> Server:
+    server = Server("demo", "1.0", instructions="Be nice.", ttl_ms=1000, page_size=2)
+
+    @server.tool
+    def add(a: int, b: int = 2) -> int:
+        """Add two numbers."""
+        return a + b
+
+    @server.tool
+    async def weather(
+        city: Annotated[str, msgspec.Meta(description="City")], ctx: Context
+    ) -> Weather:
+        await ctx.report_progress(1, 2, "halfway")
+        return Weather(city, 20.5)
+
+    @server.tool
+    def fail() -> str:
+        raise RuntimeError("boom")
+
+    @server.tool
+    def greet(ctx: Context) -> str:
+        name = ctx.elicit("Name?", {"type": "object", "properties": {"name": {"type": "string"}}})
+        age = ctx.elicit("Age?", {"type": "object", "properties": {"age": {"type": "integer"}}})
+        assert name.content is not None
+        assert age.content is not None
+        return f"{name.content['name']} is {age.content['age']}"
+
+    @server.resource("file:///hello.txt", mime_type="text/plain")
+    def hello() -> str:
+        return "hi"
+
+    @server.resource("users://{uid}/avatar")
+    def avatar(uid: int) -> bytes:
+        return f"avatar {uid}".encode()
+
+    @server.prompt
+    def review(code: str, language: str = "python") -> str:
+        """Review some code."""
+        return f"Review this {language}: {code}"
+
+    @server.completion
+    def complete(
+        ref: PromptReference | ResourceTemplateReference,
+        argument: str,
+        value: str,
+        context: dict[str, str],
+    ) -> list[str]:
+        return [x for x in ("python", "pyright", "rust") if x.startswith(value)]
+
+    return server
+
+
+def text(result: CallToolResult) -> str:
+    block = result.content[0]
+    assert isinstance(block, TextContent)
+    return block.text
+
+
+@pytest.fixture
+def server() -> Server:
+    return make_server()
+
+
+async def test_discover(server: Server) -> None:
+    async with Client(MemoryTransport(server)) as client:
+        result = await client.discover()
+    assert result.supported_versions == [LATEST_PROTOCOL_VERSION]
+    assert result.instructions == "Be nice."
+    assert result.ttl_ms == 1000
+    assert result.capabilities.tools is not None
+    assert result.capabilities.prompts is not None
+    assert result.capabilities.completions is not None
+
+
+async def test_tools_schemas_and_paging(server: Server) -> None:
+    async with Client(MemoryTransport(server)) as client:
+        tools = {t.name: t for t in await client.list_tools()}  # spans several pages
+    assert set(tools) == {"add", "weather", "fail", "greet"}
+    add = tools["add"]
+    assert add.description == "Add two numbers."
+    assert add.input_schema["required"] == ["a"]
+    assert add.input_schema["properties"]["b"]["default"] == 2
+    assert tools["weather"].output_schema is not None
+    assert "ctx" not in tools["weather"].input_schema["properties"]
+
+
+async def test_call_tool(server: Server) -> None:
+    progress: list[tuple[float, float | None, str | None]] = []
+    async with Client(MemoryTransport(server)) as client:
+        assert (await client.call_tool("add", {"a": 1})).structured_content == 3
+        result = await client.call_tool(
+            "weather", {"city": "Oslo"}, progress=lambda p, t, m: progress.append((p, t, m))
+        )
+        invalid = await client.call_tool("add", {"a": "x"})
+        failed = await client.call_tool("fail")
+    assert result.structured_content == {"city": "Oslo", "celsius": 20.5}
+    assert progress == [(1, 2, "halfway")]
+    assert invalid.is_error
+    assert failed.is_error
+    assert "boom" in text(failed)
+
+
+async def test_unknown_tool_is_an_error(server: Server) -> None:
+    async with Client(MemoryTransport(server)) as client:
+        with pytest.raises(MCPError) as info:
+            await client.call_tool("nope")
+    assert info.value.code == INVALID_PARAMS
+
+
+async def test_multi_round_elicitation(server: Server) -> None:
+    questions: list[str] = []
+    answers: list[dict[str, ElicitValue]] = [{"name": "Ada"}, {"age": 36}]
+
+    def answer(request: ElicitRequest) -> ElicitResult:
+        questions.append(request.message)
+        return ElicitResult(action="accept", content=answers.pop(0))
+
+    async with Client(MemoryTransport(server), elicitation=answer) as client:
+        result = await client.call_tool("greet")
+    assert text(result) == "Ada is 36"
+    assert questions == ["Name?", "Age?"]
+
+
+async def test_elicitation_requires_capability(server: Server) -> None:
+    async with Client(MemoryTransport(server)) as client:
+        with pytest.raises(MissingCapabilityError):
+            await client.call_tool("greet")
+
+
+async def test_resources(server: Server) -> None:
+    async with Client(MemoryTransport(server)) as client:
+        [resource] = await client.list_resources()
+        [template] = await client.list_resource_templates()
+        static = await client.read_resource("file:///hello.txt")
+        templated = await client.read_resource("users://7/avatar")
+        with pytest.raises(MCPError) as info:
+            await client.read_resource("users://x/missing")
+    assert resource.uri == "file:///hello.txt"
+    assert template.uri_template == "users://{uid}/avatar"
+    assert static.contents[0].text == "hi"
+    assert templated.contents[0].blob is not None
+    assert info.value.code == INVALID_PARAMS
+    assert info.value.data == {"uri": "users://x/missing"}
+
+
+async def test_prompts_and_completion(server: Server) -> None:
+    async with Client(MemoryTransport(server)) as client:
+        [prompt] = await client.list_prompts()
+        result = await client.get_prompt("review", {"code": "x = 1"})
+        completion = await client.complete(PromptReference(name="review"), "language", "py")
+    assert prompt.arguments is not None
+    assert [(a.name, a.required) for a in prompt.arguments] == [
+        ("code", True),
+        ("language", None),
+    ]
+    content = result.messages[0].content
+    assert isinstance(content, TextContent)
+    assert content.text == "Review this python: x = 1"
+    assert completion.values == ["python", "pyright"]
+
+
+async def test_listen(server: Server) -> None:
+    async with (
+        Client(MemoryTransport(server)) as client,
+        client.listen(tools=True, prompts=True, resource_uris=["file:///hello.txt"]) as sub,
+    ):
+        assert sub.acknowledged.tools_list_changed
+        server.notify_resource_updated("file:///hello.txt")
+        server.notify_resource_updated("file:///other.txt")  # not subscribed
+        server.remove_tool("fail")
+        stream = aiter(sub)
+        first, second = await anext(stream), await anext(stream)
+        server.close()
+        rest = [n async for n in stream]
+    assert first.method == "notifications/resources/updated"
+    assert first.params == {"uri": "file:///hello.txt"}
+    assert second.method == "notifications/tools/list_changed"
+    assert rest == []
+
+
+async def test_cancellation_reaches_handler() -> None:
+    server = Server("slow")
+    cancelled = asyncio.Event()
+
+    @server.tool
+    async def slow() -> str:
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return "done"
+
+    async with Client(MemoryTransport(server)) as client:
+        with pytest.raises(TimeoutError):
+            await client.call_tool("slow", timeout=0.1)
+    async with asyncio.timeout(5):
+        await cancelled.wait()
+
+
+# --- Request validation ---------------------------------------------------------------
+
+
+def request(method: str, meta: dict[str, Any] | None = None, **params: Any) -> jsonrpc.Request:
+    default: JSONObject = {
+        "io.modelcontextprotocol/protocolVersion": LATEST_PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    return jsonrpc.Request(1, method, {**params, "_meta": default if meta is None else meta})
+
+
+async def discard(method: str, params: JSONObject) -> None:
+    pass
+
+
+def test_validate(server: Server) -> None:
+    assert server.validate(request("tools/list")) is None
+    assert isinstance(server.validate(request("initialize")), UnsupportedVersionError)
+    wrong = request(
+        "tools/list",
+        {
+            "io.modelcontextprotocol/protocolVersion": "2025-06-18",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        },
+    )
+    error = server.validate(wrong)
+    assert isinstance(error, UnsupportedVersionError)
+    assert error.requested == "2025-06-18"
+    no_caps = request(
+        "tools/list", {"io.modelcontextprotocol/protocolVersion": LATEST_PROTOCOL_VERSION}
+    )
+    assert server.validate(no_caps) is not None
+    unknown = server.validate(request("logging/setLevel"))
+    assert unknown is not None
+    assert unknown.code == METHOD_NOT_FOUND
+
+
+async def test_results_carry_required_metadata(server: Server) -> None:
+    response = await server.handle(request("tools/list"), discard)
+    assert response.result is not None
+    assert response.result["resultType"] == "complete"
+    assert response.result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "demo"
+    assert response.result["cacheScope"] == "private"
+
+
+def test_registration(server: Server) -> None:
+    replaced = server.add_tool(lambda: "x", name="add")
+    assert server.get_tool("add") == replaced
+    with pytest.raises(TypeError, match="uid"):
+        server.add_resource(lambda other: "x", "users://{uid}/x")  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+    with pytest.raises(ValueError, match="x-mcp-header"):
+        server.add_tool(
+            lambda: "x",
+            name="bad",
+            input_schema={
+                "type": "object",
+                "properties": {"a": {"type": "object", "x-mcp-header": "A"}},
+            },
+        )

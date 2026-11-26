@@ -1,0 +1,61 @@
+"""Integration tests running a server as a subprocess over stdio."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from mcpico import Client, StdioTransport
+from mcpico.errors import RequestTimeoutError
+
+SERVER = str(Path(__file__).with_name("stdio_server.py"))
+
+
+def transport(*args: str, shutdown_timeout: float = 5.0) -> StdioTransport:
+    return StdioTransport(sys.executable, list(args) or [SERVER], shutdown_timeout=shutdown_timeout)
+
+
+async def test_calls_with_progress() -> None:
+    seen: list[float] = []
+    async with Client(transport()) as client:
+        tools = await client.list_tools()
+        results = await asyncio.gather(
+            *(client.call_tool("count", {"n": n}) for n in range(1, 11)),
+            client.call_tool("count", {"n": 3}, progress=lambda p, t, m: seen.append(p)),
+        )
+    assert {t.name for t in tools} == {"count", "slow", "was_cancelled"}
+    assert [r.structured_content for r in results] == [*range(1, 11), 3]
+    assert seen == [1, 2, 3]
+
+
+async def test_timeout_sends_cancellation() -> None:
+    async with Client(transport()) as client:
+        await client.discover()  # the server is running before the clock starts
+        with pytest.raises(RequestTimeoutError):
+            await client.call_tool("slow", timeout=0.5)
+        result = await client.call_tool("was_cancelled")
+    assert result.structured_content is True
+
+
+async def test_close_lets_server_exit() -> None:
+    t = transport()
+    async with Client(t) as client:
+        await client.discover()
+        process = t._process  # pyright: ignore[reportPrivateUsage]
+    assert process is not None
+    assert process.returncode == 0
+
+
+async def test_close_terminates_unresponsive_server() -> None:
+    t = transport("-c", "import time; time.sleep(60)", shutdown_timeout=0.5)
+    await t.start()
+    process = t._process  # pyright: ignore[reportPrivateUsage]
+    started = time.monotonic()
+    await t.close()
+    assert time.monotonic() - started < 5
+    assert process is not None
+    assert process.returncode is not None

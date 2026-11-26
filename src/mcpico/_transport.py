@@ -1,0 +1,97 @@
+"""The client transport interface and an in-process transport."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from typing import TYPE_CHECKING, Any, Protocol
+
+from . import _jsonrpc as jsonrpc
+
+if TYPE_CHECKING:
+    from ._server import Server
+    from .auth import AccessToken
+
+__all__ = ["MemoryTransport", "Transport"]
+
+type Incoming = jsonrpc.Notification | jsonrpc.Response
+
+
+class Transport(Protocol):
+    """Carries requests from a :class:`~mcpico.Client` to a server.
+
+    :meth:`send` delivers one request and yields the notifications related to it,
+    ending with its response. Leaving the context before the response arrives
+    cancels the request.
+    """
+
+    #: Whether request fields are mirrored into HTTP headers (Streamable HTTP).
+    uses_http_headers: bool
+
+    async def start(self) -> None: ...
+
+    async def close(self) -> None: ...
+
+    def send(
+        self, request: jsonrpc.Request, headers: Mapping[str, str]
+    ) -> AbstractAsyncContextManager[AsyncIterator[Incoming]]: ...
+
+
+class MemoryTransport:
+    """Connects a client directly to a :class:`~mcpico.Server` in the same process.
+
+    Useful for testing servers without a subprocess or network.
+    """
+
+    uses_http_headers = False
+
+    def __init__(self, server: Server, *, access_token: AccessToken | None = None) -> None:
+        self.server = server
+        self.access_token = access_token
+
+    async def start(self) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+    @asynccontextmanager
+    async def send(
+        self, request: jsonrpc.Request, headers: Mapping[str, str]
+    ) -> AsyncGenerator[AsyncIterator[Incoming]]:
+        queue: asyncio.Queue[Incoming] = asyncio.Queue()
+
+        async def notify(method: str, params: dict[str, Any]) -> None:
+            queue.put_nowait(jsonrpc.Notification(method, params))
+
+        async def run() -> None:
+            # Round-trip through JSON so both sides see exactly what a wire would carry.
+            wire = jsonrpc.decode(jsonrpc.encode(request))
+            assert isinstance(wire, jsonrpc.Request)
+            response = await self.server.handle(wire, notify, access_token=self.access_token)
+            decoded = jsonrpc.decode(jsonrpc.encode(response))
+            assert isinstance(decoded, jsonrpc.Response)
+            queue.put_nowait(decoded)
+
+        task = asyncio.create_task(run())
+
+        async def stream() -> AsyncIterator[Incoming]:
+            while True:
+                getter = asyncio.ensure_future(queue.get())
+                done, _ = await asyncio.wait({getter, task}, return_when=asyncio.FIRST_COMPLETED)
+                if getter not in done:
+                    getter.cancel()
+                    task.result()  # re-raise the server-side failure
+                    continue
+                message = getter.result()
+                yield message
+                if isinstance(message, jsonrpc.Response):
+                    return
+
+        try:
+            yield stream()
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)

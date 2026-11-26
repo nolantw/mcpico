@@ -1,0 +1,74 @@
+[project]
+authors = [{ name = "Nolan", email = "300344883+nolantw@users.noreply.github.com" }]
+name = "mcpico"
+version = "0.1.0"
+description = "A lightweight, fully typed Python SDK for the Model Context Protocol"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+keywords = ["mcp", "model-context-protocol", "llm", "json-rpc", "asyncio"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+dependencies = [
+    "msgspec>=0.19",
+    "jsonschema-rs>=0.30",
+]
+
+[project.optional-dependencies]
+http = [
+    "httpx2>=2.16",
+    "starlette>=0.46",
+    "sse-starlette>=2.2",
+    "granian>=2.2",
+]
+auth = [
+    "mcpico[http]",
+    "authlib>=1.5",
+    "joserfc>=1.0",
+]
+all = ["mcpico[http,auth]"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "hypothesis>=6.120",
+    "pyright>=1.1.400",
+    "ruff>=0.11",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mcpico"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "ASYNC", "PT", "C4", "PIE", "RET"]
+# Per-request timeouts are part of the public API, as the specification recommends.
+ignore = ["ASYNC109"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

@@ -1,0 +1,189 @@
+"""Integration tests against a real Granian server started through the public API."""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+from collections.abc import AsyncGenerator
+
+import httpx2
+import pytest
+
+from mcpico import Client, Context, Server
+from mcpico.errors import RequestTimeoutError
+from mcpico.http import HttpTransport, serve_async
+from mcpico.types import LATEST_PROTOCOL_VERSION, CallToolResult, JSONObject, TextContent
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class App:
+    def __init__(self) -> None:
+        self.server = Server("live")
+        self.started = asyncio.Event()
+        self.cancelled = asyncio.Event()
+        server = self.server
+
+        @server.tool
+        def echo(text: str) -> str:
+            return text
+
+        @server.tool
+        async def count(n: int, ctx: Context) -> int:
+            for i in range(1, n + 1):
+                await ctx.report_progress(i, n)
+            return n
+
+        @server.tool
+        async def hang(ctx: Context) -> str:
+            self.started.set()
+            await ctx.report_progress(1)
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                self.cancelled.set()
+                raise
+            return "late"
+
+
+class Running:
+    def __init__(self, app: App, url: str, task: asyncio.Task[None]) -> None:
+        self.app = app
+        self.url = url
+        self.task = task
+
+    async def stop(self) -> None:
+        self.task.cancel()
+        async with asyncio.timeout(10):
+            await asyncio.gather(self.task, return_exceptions=True)
+
+
+@pytest.fixture
+async def running() -> AsyncGenerator[Running]:
+    app = App()
+    port = free_port()
+    ready = asyncio.Event()
+    task = asyncio.create_task(serve_async(app.server, port=port, ready=ready))
+    async with asyncio.timeout(30):
+        await ready.wait()
+    live = Running(app, f"http://127.0.0.1:{port}/mcp", task)
+    yield live
+    await live.stop()
+
+
+def ignore(*_: object) -> None:
+    pass
+
+
+def text(result: CallToolResult) -> str:
+    block = result.content[0]
+    assert isinstance(block, TextContent)
+    return block.text
+
+
+def client(live: Running) -> Client:
+    return Client(HttpTransport(live.url), timeout=10)
+
+
+async def test_serves_requests(running: Running) -> None:
+    async with client(running) as c:
+        discovered = await c.discover()
+        assert discovered.supported_versions == [LATEST_PROTOCOL_VERSION]
+        assert discovered.capabilities.tools is not None
+        result = await c.call_tool("echo", {"text": "hi"})
+    assert text(result) == "hi"
+
+
+async def test_concurrent_calls(running: Running) -> None:
+    async with client(running) as c:
+        results = await asyncio.gather(*(c.call_tool("echo", {"text": str(i)}) for i in range(50)))
+    assert [text(r) for r in results] == [str(i) for i in range(50)]
+
+
+async def test_streams_progress(running: Running) -> None:
+    seen: list[float] = []
+    async with client(running) as c:
+        result = await c.call_tool("count", {"n": 5}, progress=lambda p, t, m: seen.append(p))
+    assert seen == [1, 2, 3, 4, 5]
+    assert result.structured_content == 5
+
+
+async def test_timeout_cancels_tool(running: Running) -> None:
+    async with client(running) as c:
+        with pytest.raises(RequestTimeoutError):
+            await c.call_tool("hang", timeout=0.5, progress=ignore)
+    async with asyncio.timeout(5):
+        await running.app.cancelled.wait()
+
+
+async def test_disconnect_cancels_tool(running: Running) -> None:
+    body: JSONObject = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "hang",
+            "arguments": {},
+            "_meta": {
+                "progressToken": "p",
+                "io.modelcontextprotocol/protocolVersion": LATEST_PROTOCOL_VERSION,
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+        },
+    }
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": LATEST_PROTOCOL_VERSION,
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": "hang",
+    }
+    async with (
+        httpx2.AsyncClient() as http,
+        http.stream("POST", running.url, json=body, headers=headers) as response,
+    ):
+        assert response.headers["content-type"].startswith("text/event-stream"), (
+            await response.aread()
+        )
+        async with asyncio.timeout(5):
+            await running.app.started.wait()
+    async with asyncio.timeout(5):
+        await running.app.cancelled.wait()
+
+
+async def test_listen_and_graceful_shutdown(running: Running) -> None:
+    async with client(running) as c, c.listen(tools=True) as subscription:
+        assert subscription.acknowledged.tools_list_changed
+        running.app.server.add_tool(lambda: "x", name="new")
+        stream = aiter(subscription)
+        first = await anext(stream)
+        assert first.method == "notifications/tools/list_changed"
+        # Shutting down with the stream open must end it cleanly, not hang.
+        await running.stop()
+        assert [n async for n in stream] == []
+    assert running.task.done()
+    assert not running.app.server._listeners  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_shutdown_releases_port_and_tasks(running: Running) -> None:
+    async with client(running) as c:
+        await c.call_tool("echo", {"text": "x"})
+    await running.stop()
+    port = int(running.url.split(":")[2].split("/")[0])
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", port))
+    leftovers = asyncio.all_tasks() - {asyncio.current_task()}
+    assert not leftovers
+
+
+async def test_startup_failure_raises() -> None:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        with pytest.raises(Exception):  # noqa: B017, PT011
+            async with asyncio.timeout(30):
+                await serve_async(Server("x"), port=port)
