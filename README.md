@@ -278,6 +278,8 @@ uv run ty check  # advisory
 uv run pytest
 ```
 
+The documentation site, with an API reference generated from the docstrings, is in
+[`docs/`](docs).
 
 ## License
 

@@ -1,0 +1,43 @@
+---
+title: MCPico
+description: A small, fully typed Python SDK for the Model Context Protocol.
+---
+
+A small, fully typed Python SDK for the [Model Context Protocol](https://modelcontextprotocol.io),
+implementing protocol revision **2026-07-28**, and **2025-11-25** for older peers: client and
+server, over stdio and Streamable HTTP, with OAuth 2.1 authorization.
+
+```python
+from mcpico import Server
+
+server = Server("demo")
+
+
+@server.tool
+def add(a: int, b: int = 0) -> int:
+    """Add two numbers."""
+    return a + b
+
+
+server.run()  # stdio; server.run("http", port=8000) for Streamable HTTP
+```
+
+Input and output schemas come from type hints, docstrings become descriptions, and arguments are
+validated before your function runs.
+
+## Install
+
+```console
+pip install mcpico            # core and stdio
+pip install "mcpico[http]"    # Streamable HTTP (client and server)
+pip install "mcpico[auth]"    # OAuth 2.1
+```
+
+Python 3.12 or newer.
+
+## Scope
+
+MCPico implements the current protocol revision, and revision 2025-11-25 for clients and servers
+that do not speak it yet. Features the specification deprecates or removed are not provided in
+either: roots, sampling, logging and dynamic client registration. With 2025-11-25 peers,
+`Client.listen` is unavailable and HTTP sessions are not resumable.

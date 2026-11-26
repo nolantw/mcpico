@@ -1,0 +1,135 @@
+---
+title: Servers
+description: Tools, resources, prompts, elicitation and running a server.
+---
+
+## Tools
+
+```python
+from typing import Annotated
+
+import msgspec
+
+from mcpico import Context, Server
+
+server = Server("weather", "1.0", instructions="Forecasts for European cities.")
+
+
+class Forecast(msgspec.Struct):
+    city: str
+    celsius: float
+
+
+@server.tool
+async def forecast(
+    city: Annotated[str, msgspec.Meta(description="City name")], ctx: Context
+) -> Forecast:
+    """Tomorrow's forecast."""
+    await ctx.report_progress(1, 2, "fetching")
+    return Forecast(city, 21.5)
+```
+
+- Parameters annotated with `Context` are injected rather than exposed to clients.
+- Functions returning `str`, content blocks or `None` produce plain content. Anything else is
+  structured content, with an output schema derived from the return type.
+- Exceptions become tool errors (`isError: true`) that the model can see.
+- Pass `input_schema=` or `output_schema=` to use hand-written JSON Schemas instead.
+
+## Resources and prompts
+
+```python
+@server.resource("file:///readme.txt", mime_type="text/plain")
+def readme() -> str:
+    return "Hello"
+
+
+@server.resource("users://{user_id}/avatar", mime_type="image/png")
+def avatar(user_id: int) -> bytes:  # bytes are sent as a blob
+    ...
+
+
+@server.prompt
+def review(code: str, language: str = "python") -> str:
+    """Review some code."""
+    return f"Please review this {language} code:\n\n{code}"
+```
+
+URIs containing `{variable}` (one path segment) or `{+variable}` (any text) register templates.
+
+## Asking the user
+
+A tool, resource or prompt can ask the client for input. The server holds no session for this:
+it returns the question, and the client retries the request with the answer. The handler then
+runs again from the start, and `elicit` calls that were already answered return their answers.
+
+```python
+class Confirm(msgspec.Struct):
+    confirm: bool
+
+
+@server.tool
+def delete_project(name: str, ctx: Context) -> str:
+    answer = ctx.elicit(f"Really delete {name}?", Confirm)
+    if answer is None or not answer.confirm:  # None: declined or cancelled
+        return "Kept."
+    ...
+    return "Deleted."
+```
+
+The form is derived from the struct or dataclass, whose fields must be strings, numbers,
+booleans or enums (`X | None` makes a field optional). Pass a JSON Schema instead to get the raw
+`ElicitResult`. Code before an `elicit` call can run more than once, so keep side effects after the last one.
+`ctx.elicit_url(...)` sends the user to a URL instead. The state carried between rounds is signed,
+bound to the request and the caller, and expires. Pass `state_secret=` to `Server` when several
+processes serve the same clients.
+
+## Protocol versions
+
+A server answers 2026-07-28 and 2025-11-25 clients on the same endpoint, from the same tools,
+resources and prompts. Requests carrying 2026-07-28 metadata are served statelessly; an
+`initialize` request opens a 2025-11-25 session (one per stdio process, or per `Mcp-Session-Id`
+over HTTP), in which `elicit` becomes an `elicitation/create` request to the client.
+`ctx.protocol_version` tells a handler which revision is in use. To serve only some revisions:
+
+```python
+from mcpico.types import LATEST_PROTOCOL_VERSION
+
+server = Server("demo", protocol_versions=[LATEST_PROTOCOL_VERSION])
+```
+
+## Change notifications
+
+```python
+server.add_tool(some_function)  # clients listening for tool changes are told
+server.notify_resource_updated("file:///readme.txt")
+```
+
+## Running
+
+```python
+server.run()  # stdio
+server.run("http", host="127.0.0.1", port=8000)  # Streamable HTTP, on Granian
+```
+
+Inside an existing event loop, use `await server.serve(...)` and cancel the task to stop. The HTTP
+server shuts down gracefully: it ends open subscription streams and finishes in-flight requests.
+`mcpico.http.serve_async` also takes `ready=` (an `asyncio.Event` set once the server accepts
+connections) and `ssl_cert`/`ssl_key` for HTTPS.
+
+For other deployments, `create_app` returns a standard ASGI application:
+
+```python
+from mcpico.http import create_app
+
+app = create_app(server, allowed_origins=["https://app.example.com"])
+```
+
+```console
+granian --interface asgi --workers 4 myserver:app
+```
+
+Requests are independent, so workers share nothing but a common `state_secret`. Change
+notifications reach only subscribers connected to the same process. 2025-11-25 sessions live in
+the process that opened them: route them by `Mcp-Session-Id`, or serve only 2026-07-28.
+Browser requests from origins other than localhost are rejected unless listed in
+`allowed_origins`.

@@ -1,0 +1,56 @@
+---
+title: Clients
+description: Calling a server over stdio or Streamable HTTP.
+---
+
+```python
+import asyncio
+
+from mcpico import Client, StdioTransport
+
+
+async def main() -> None:
+    async with Client(StdioTransport("python", ["server.py"])) as client:
+        tools = await client.list_tools()
+        result = await client.call_tool("add", {"a": 1, "b": 2})
+        print(result.parse(int))  # raises ToolError if the tool failed
+        note = await client.read_resource("notes://todo")
+        print(note.text)
+
+
+asyncio.run(main())
+```
+
+Over HTTP:
+
+```python
+from mcpico.http import HttpTransport
+
+client = Client(HttpTransport("https://mcp.example.com/mcp"))
+```
+
+The client first asks the server for `server/discover`; a server that does not understand it
+gets a 2025-11-25 `initialize` session instead, with the same client API (pass
+`protocol_versions=` to `Client` to restrict this; a custom transport needs to implement
+`SessionTransport` for that fallback). It handles pagination, validates structured
+results against the tool's output schema, and supports progress callbacks and per-request
+timeouts. A timeout or a cancelled task cancels
+the request on the server too. `result.text` joins a result's text blocks, and a resource's
+`data` holds its decoded binary contents. `StdioTransport` also accepts paths.
+
+```python
+from mcpico.types import ElicitRequest, ElicitResult
+
+
+async def ask(request: ElicitRequest) -> ElicitResult:
+    print(request.message)
+    return ElicitResult(action="accept", content={"confirm": True})
+
+
+async with Client(transport, elicitation=ask) as client:
+    await client.call_tool("delete_project", {"name": "old"}, timeout=30, progress=print)
+
+    async with client.listen(tools=True) as subscription:
+        async for notification in subscription:
+            print(notification.method)
+```
