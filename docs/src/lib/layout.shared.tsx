@@ -4,8 +4,12 @@ import { appName } from "./shared";
 export function baseOptions(): BaseLayoutProps {
   return {
     nav: {
-      // JSX supported
-      title: appName,
+      title: (
+        <span className="flex items-center gap-2">
+          <img src="/icon.svg" alt="" width={24} height={24} />
+          {appName}
+        </span>
+      ),
     },
   };
 }

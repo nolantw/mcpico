@@ -2,21 +2,112 @@
 import Layout from '@/layouts/Layout.astro';
 import { Home } from '@/components/home';
 import { docsRoute } from '@/lib/shared';
+
+// Measured on Windows 11 with CPython 3.13: mcpico 0.1.0 against mcp 2.3.0, each in a fresh
+// virtual environment. Import time is the median of three warm runs of importing a server
+// and a client class.
+const comparisons = [
+  {
+    title: 'Packages installed',
+    note: 'pip install',
+    rows: [
+      { name: 'mcpico', value: 3, label: '3' },
+      { name: 'mcpico[all]', value: 19, label: '19' },
+      { name: 'mcp', value: 29, label: '29' },
+    ],
+  },
+  {
+    title: 'Import time',
+    note: 'server and client classes',
+    rows: [
+      { name: 'mcpico', value: 308, label: '0.31 s' },
+      { name: 'mcpico[all]', value: 628, label: '0.63 s' },
+      { name: 'mcp', value: 1606, label: '1.61 s' },
+    ],
+  },
+];
+
+const included = [
+  'Protocol revisions 2026-07-28 and 2025-11-25, from the same server and client',
+  'stdio and Streamable HTTP',
+  'OAuth 2.1 for servers and clients',
+  'Checked with pyright, mypy and pyrefly in strict mode',
+];
 ---
 
-<Layout title="MCPico" description="A small, fully typed Python SDK for the Model Context Protocol.">
+<Layout title="MCPico" description="A lightweight, fully typed Python SDK for the Model Context Protocol.">
   <Home client:load pathname={Astro.url.pathname} params={Astro.params}>
-    <div class="p-4 flex flex-col items-center justify-center text-center flex-1">
-      <h1 class="text-xl font-bold mb-2">MCPico</h1>
-      <p class="text-fd-muted-foreground mb-4">
-        A small, fully typed Python SDK for the Model Context Protocol.
+    <main class="mx-auto w-full max-w-5xl flex-1 px-4 pb-24">
+      <section class="flex flex-col items-start gap-6 pt-14 pb-14 md:pt-24">
+        <img src="/icon.svg" alt="" width="56" height="56" />
+        <h1 class="max-w-3xl text-4xl font-semibold tracking-tight text-balance md:text-6xl">
+          The Model Context Protocol, without the weight.
+        </h1>
+        <p class="max-w-2xl text-lg text-fd-muted-foreground text-pretty">
+          MCPico covers the current protocol, like the official Python SDK, in a fraction of the
+          dependencies. A stdio server needs three packages. HTTP and OAuth are extras you add when
+          you need them.
+        </p>
+        <div class="flex flex-wrap items-center gap-3">
+          <a
+            class="rounded-full bg-fd-primary px-5 py-2.5 font-medium text-fd-primary-foreground hover:opacity-90"
+            href={docsRoute}>Read the guide</a
+          >
+          <a
+            class="rounded-full border px-5 py-2.5 font-medium hover:bg-fd-accent"
+            href={`${docsRoute}/api/mcpico`}>API reference</a
+          >
+          <code class="px-2 font-mono text-sm text-fd-muted-foreground">pip install mcpico</code>
+        </div>
+      </section>
+
+      <section class="grid grid-cols-1 gap-6 md:grid-cols-2" aria-label="MCPico compared with the official SDK">
+        {
+          comparisons.map((comparison) => {
+            const max = Math.max(...comparison.rows.map((row) => row.value));
+            return (
+              <figure class="rounded-2xl border bg-fd-card p-6">
+                <figcaption class="mb-5">
+                  <span class="font-semibold">{comparison.title}</span>
+                  <span class="text-fd-muted-foreground">, {comparison.note}</span>
+                </figcaption>
+                <dl class="flex flex-col gap-3">
+                  {comparison.rows.map((row) => (
+                    <div class="grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-3">
+                      <dt class="font-mono text-sm">{row.name}</dt>
+                      <dd class="flex items-center gap-3">
+                        <span
+                          class:list={[
+                            'h-3 rounded-full',
+                            row.name === 'mcp' ? 'bg-fd-muted-foreground/40' : 'bg-fd-primary',
+                          ]}
+                          style={`width: ${(row.value / max) * 75}%`}
+                        />
+                        <span class="text-sm tabular-nums">{row.label}</span>
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </figure>
+            );
+          })
+        }
+      </section>
+      <p class="mt-4 text-sm text-fd-muted-foreground">
+        mcpico 0.1.0 and mcp 2.3.0 (the official SDK), each in a fresh environment on CPython 3.13,
+        Windows 11. Import time is the median of three runs.
       </p>
-      <a
-        class="text-sm bg-fd-primary text-fd-primary-foreground rounded-full font-medium px-4 py-2.5"
-        href={docsRoute}
-      >
-        Open Docs
-      </a>
-    </div>
+
+      <section class="mt-20 max-w-2xl">
+        <h2 class="mb-4 text-2xl font-semibold tracking-tight">What you get</h2>
+        <ul class="flex list-disc flex-col gap-2 pl-5 text-fd-muted-foreground">
+          {included.map((item) => <li>{item}</li>)}
+        </ul>
+        <p class="mt-4 text-fd-muted-foreground">
+          Left out on purpose: features the specification deprecates, namely roots, sampling,
+          logging and dynamic client registration.
+        </p>
+      </section>
+    </main>
   </Home>
 </Layout>

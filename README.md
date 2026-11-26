@@ -1,8 +1,23 @@
-# MCPico
+<p align="center">
+  <img src="docs/public/icon.svg" width="88" height="88" alt="">
+</p>
 
-A small, fully typed Python SDK for the [Model Context Protocol](https://modelcontextprotocol.io),
-implementing protocol revision **2026-07-28**, and **2025-11-25** for older peers: client and
-server, over stdio and Streamable HTTP, with OAuth 2.1 authorization.
+<h1 align="center">MCPico</h1>
+
+<p align="center">
+  <strong>The Model Context Protocol, without the weight.</strong>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a>&nbsp;&nbsp;&nbsp;
+  <a href="docs">Documentation</a>
+</p>
+
+---
+
+A small, fully typed Python SDK for the [Model Context Protocol](https://modelcontextprotocol.io):
+client and server, over stdio and Streamable HTTP, with OAuth 2.1. It speaks protocol revision
+**2026-07-28**, and **2025-11-25** for older peers.
 
 ```python
 from mcpico import Server

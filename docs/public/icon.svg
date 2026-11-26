@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="MCPico">
+  <rect width="64" height="64" rx="16" fill="#F2A93B"/>
+  <circle cx="25" cy="32" r="11.5" fill="none" stroke="#24160F" stroke-width="6.5"/>
+  <path d="M36.5 32h5" stroke="#24160F" stroke-width="6.5" stroke-linecap="round"/>
+  <circle cx="47" cy="32" r="6" fill="#24160F"/>
+  <circle cx="47" cy="32" r="2.4" fill="#FFFAF2"/>
+</svg>
