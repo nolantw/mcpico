@@ -222,10 +222,10 @@ client = Client(HttpTransport("https://mcp.example.com/mcp"))
 ```python
 result = await client.call_tool("weather", {"city": "Oslo"})
 weather = result.parse(Weather)  # structured content; raises ToolError if the tool failed
-print(result.text)               # the text blocks, joined
+print(result.text)  # the text blocks, joined
 
 note = await client.read_resource("notes://todo")
-print(note.text)                 # or note.data for binary contents
+print(note.text)  # or note.data for binary contents
 ```
 
 Structured content is checked against the tool's output schema, and `list_*` methods follow
