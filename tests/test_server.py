@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated, Any
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, override
 
+import httpx2
 import msgspec
 import pytest
 
@@ -13,9 +16,11 @@ from mcpico import _jsonrpc as jsonrpc
 from mcpico.errors import (
     INVALID_PARAMS,
     METHOD_NOT_FOUND,
+    MISSING_REQUIRED_CLIENT_CAPABILITY,
     MissingCapabilityError,
     UnsupportedVersionError,
 )
+from mcpico.http import create_app
 from mcpico.types import (
     LATEST_PROTOCOL_VERSION,
     CallToolResult,
@@ -251,7 +256,11 @@ async def discard(method: str, params: JSONObject) -> None:
 
 def test_validate(server: Server) -> None:
     assert server.validate(request("tools/list")) is None
-    assert isinstance(server.validate(request("initialize")), UnsupportedVersionError)
+    legacy = jsonrpc.Request(1, "initialize", {"protocolVersion": "2025-06-18"})
+    assert isinstance(server.validate(legacy), UnsupportedVersionError)
+    modern = server.validate(request("initialize"))
+    assert modern is not None
+    assert modern.code == METHOD_NOT_FOUND
     wrong = request(
         "tools/list",
         {
@@ -293,3 +302,76 @@ def test_registration(server: Server) -> None:
                 "properties": {"a": {"type": "object", "x-mcp-header": "A"}},
             },
         )
+
+
+class RejectVersionOnce(MemoryTransport):
+    """Rejects the first request's protocol version, advertising ``supported``."""
+
+    def __init__(self, server: Server, supported: list[str]) -> None:
+        super().__init__(server)
+        self.supported = supported
+        self.versions: list[str] = []
+
+    @override
+    @asynccontextmanager
+    async def send(
+        self, request: jsonrpc.Request, headers: Mapping[str, str]
+    ) -> AsyncGenerator[AsyncIterator[Any]]:
+        self.versions.append(request.params["_meta"]["io.modelcontextprotocol/protocolVersion"])
+        if len(self.versions) == 1:
+            data = {"supported": self.supported, "requested": self.versions[0]}
+            error = UnsupportedVersionError("Unsupported protocol version", data)
+
+            async def rejected() -> AsyncIterator[Any]:
+                yield jsonrpc.Response(request.id, error=error)
+
+            yield rejected()
+            return
+        async with super().send(request, headers) as stream:
+            yield stream
+
+
+async def test_client_retries_with_a_supported_version(server: Server) -> None:
+    transport = RejectVersionOnce(server, ["1999-01-01", LATEST_PROTOCOL_VERSION])
+    async with Client(transport) as client:
+        await client.list_tools()
+    assert transport.versions[:2] == [LATEST_PROTOCOL_VERSION, LATEST_PROTOCOL_VERSION]
+
+
+async def test_client_gives_up_without_a_common_version(server: Server) -> None:
+    transport = RejectVersionOnce(server, ["1999-01-01"])
+    async with Client(transport) as client:
+        with pytest.raises(UnsupportedVersionError):
+            await client.list_tools()
+    assert len(transport.versions) == 1
+
+
+async def test_http_status_of_protocol_errors(server: Server) -> None:
+    meta: JSONObject = {
+        "io.modelcontextprotocol/protocolVersion": LATEST_PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": LATEST_PROTOCOL_VERSION,
+    }
+
+    async def post(method: str, params: JSONObject, **extra: str) -> httpx2.Response:
+        body: JSONObject = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params | {"_meta": meta},
+        }
+        return await http.post(
+            "http://localhost/mcp", json=body, headers=headers | {"Mcp-Method": method} | extra
+        )
+
+    transport = httpx2.ASGITransport(app=create_app(server))
+    async with httpx2.AsyncClient(transport=transport) as http:
+        initialize = await post("initialize", {})
+        missing = await post("tools/call", {"name": "greet"}, **{"Mcp-Name": "greet"})
+    assert initialize.status_code == 404
+    assert initialize.json()["error"]["code"] == METHOD_NOT_FOUND
+    assert missing.status_code == 400
+    assert missing.json()["error"]["code"] == MISSING_REQUIRED_CLIENT_CAPABILITY

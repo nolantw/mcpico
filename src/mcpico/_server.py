@@ -580,14 +580,17 @@ class Server:
 
         Errors returned here map to HTTP ``400`` (``404`` for unknown methods).
         """
-        if request.method == "initialize":
+        meta = request.params.get("_meta")
+        if request.method == "initialize" and not (
+            isinstance(meta, dict) and META_PROTOCOL_VERSION in meta
+        ):
+            # A legacy handshake: name the versions so the client can switch.
             requested = request.params.get("protocolVersion")
             return UnsupportedVersionError(
                 "This server requires a stateless protocol version "
                 f"({', '.join(SUPPORTED_PROTOCOL_VERSIONS)}) and does not support initialize",
                 {"supported": list(SUPPORTED_PROTOCOL_VERSIONS), "requested": str(requested)},
             )
-        meta = request.params.get("_meta")
         if not isinstance(meta, dict):
             return MCPError(INVALID_PARAMS, "Invalid params: missing '_meta'")
         version = meta.get(META_PROTOCOL_VERSION)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]

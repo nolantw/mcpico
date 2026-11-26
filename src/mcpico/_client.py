@@ -22,9 +22,11 @@ from .errors import (
     MCPError,
     ProtocolViolationError,
     RequestTimeoutError,
+    UnsupportedVersionError,
 )
 from .types import (
     LATEST_PROTOCOL_VERSION,
+    SUPPORTED_PROTOCOL_VERSIONS,
     CallToolResult,
     ClientCapabilities,
     CompleteResult,
@@ -124,6 +126,7 @@ class Client:
         self._ids = itertools.count(1)
         self._tools: dict[str, Tool] = {}
         self._started = False
+        self._version = LATEST_PROTOCOL_VERSION
 
     async def __aenter__(self) -> Self:
         await self.transport.start()
@@ -138,7 +141,7 @@ class Client:
 
     def _meta(self, extra: JSONObject | None = None) -> JSONObject:
         meta: JSONObject = {
-            "io.modelcontextprotocol/protocolVersion": LATEST_PROTOCOL_VERSION,
+            "io.modelcontextprotocol/protocolVersion": self._version,
             "io.modelcontextprotocol/clientInfo": msgspec.to_builtins(self.info),
             "io.modelcontextprotocol/clientCapabilities": msgspec.to_builtins(self.capabilities),
         }
@@ -222,6 +225,22 @@ class Client:
         return responses
 
     async def _round_trip(
+        self,
+        method: str,
+        params: JSONObject,
+        timeout: float | None,
+        progress: ProgressHandler | None,
+    ) -> JSONObject:
+        try:
+            return await self._exchange(method, params, timeout, progress)
+        except UnsupportedVersionError as exc:
+            version = next((v for v in SUPPORTED_PROTOCOL_VERSIONS if v in exc.supported), None)
+            if version is None:
+                raise
+            self._version = version  # retried once; a second rejection propagates
+            return await self._exchange(method, params, timeout, progress)
+
+    async def _exchange(
         self,
         method: str,
         params: JSONObject,

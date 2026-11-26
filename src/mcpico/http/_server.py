@@ -27,6 +27,7 @@ from ..errors import (
     INTERNAL_ERROR,
     INVALID_REQUEST,
     METHOD_NOT_FOUND,
+    MISSING_REQUIRED_CLIENT_CAPABILITY,
     MCPError,
 )
 
@@ -211,7 +212,14 @@ class _Endpoint:
             return self._failure(first.exc, message.id)
         if isinstance(first, jsonrpc.Response):
             # Nothing was streamed before completion, so a plain JSON body suffices.
-            return Response(jsonrpc.encode(first), media_type="application/json")
+            missing = (
+                first.error is not None and first.error.code == MISSING_REQUIRED_CLIENT_CAPABILITY
+            )
+            return Response(
+                jsonrpc.encode(first),
+                status_code=400 if missing else 200,
+                media_type="application/json",
+            )
 
         async def events() -> AsyncIterator[dict[str, str]]:
             item: jsonrpc.Notification | jsonrpc.Response | _Failure = first
