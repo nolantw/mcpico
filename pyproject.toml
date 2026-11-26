@@ -53,6 +53,12 @@ dev = [
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
+[project.urls]
+Repository = "https://github.com/nolantw/mcpico"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/mcpico"]
 
