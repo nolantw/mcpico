@@ -177,15 +177,16 @@ async def main() -> None:
     async with Client(StdioTransport("python", ["server.py"])) as client:
         tools = await client.list_tools()
         result = await client.call_tool("add", {"a": 1, "b": 2})
-        print(result.parse(int))  # raises ToolError if the tool failed
-        note = await client.read_resource("notes://todo")
-        print(note.text)
+        print(result.parse(int))
 
 
 asyncio.run(main())
 ```
 
-Over HTTP:
+### Transports
+
+`StdioTransport` starts the server as a subprocess; the command and arguments may be paths.
+Over Streamable HTTP:
 
 ```python
 from mcpico.http import HttpTransport
@@ -193,14 +194,21 @@ from mcpico.http import HttpTransport
 client = Client(HttpTransport("https://mcp.example.com/mcp"))
 ```
 
-The client first asks the server for `server/discover`; a server that does not understand it
-gets a 2025-11-25 `initialize` session instead, with the same client API (pass
-`protocol_versions=` to `Client` to restrict this; a custom transport needs to implement
-`SessionTransport` for that fallback). It handles pagination, validates structured
-results against the tool's output schema, and supports progress callbacks and per-request
-timeouts. A timeout or a cancelled task cancels
-the request on the server too. `result.text` joins a result's text blocks, and a resource's
-`data` holds its decoded binary contents. `StdioTransport` also accepts paths.
+### Results
+
+```python
+result = await client.call_tool("weather", {"city": "Oslo"})
+weather = result.parse(Weather)  # structured content; raises ToolError if the tool failed
+print(result.text)               # the text blocks, joined
+
+note = await client.read_resource("notes://todo")
+print(note.text)                 # or note.data for binary contents
+```
+
+Structured content is checked against the tool's output schema, and `list_*` methods follow
+pagination.
+
+### Questions, progress and timeouts
 
 ```python
 from mcpico.types import ElicitRequest, ElicitResult
@@ -213,11 +221,25 @@ async def ask(request: ElicitRequest) -> ElicitResult:
 
 async with Client(transport, elicitation=ask) as client:
     await client.call_tool("delete_project", {"name": "old"}, timeout=30, progress=print)
-
-    async with client.listen(tools=True) as subscription:
-        async for notification in subscription:
-            print(notification.method)
 ```
+
+A timeout or a cancelled task also cancels the request on the server.
+
+### Change notifications
+
+```python
+async with client.listen(tools=True) as subscription:
+    async for notification in subscription:
+        print(notification.method)
+```
+
+### Protocol versions
+
+The client speaks 2026-07-28 first. When a server does not understand it, the client falls back
+to a 2025-11-25 `initialize` session, with the same API.
+
+- `Client(..., protocol_versions=[...])` restricts the versions it may use.
+- A custom transport implements `SessionTransport` to support the fallback.
 
 ## Authorization
 
