@@ -5,7 +5,7 @@
 <h1 align="center">MCPico</h1>
 
 <p align="center">
-  <strong>The Model Context Protocol, without the weight.</strong>
+  <strong>MCP, made simple.</strong>
 </p>
 
 <p align="center">
@@ -43,6 +43,14 @@ validated before your function runs.
 pip install mcpico            # core and stdio
 pip install "mcpico[http]"    # Streamable HTTP (client and server)
 pip install "mcpico[auth]"    # OAuth 2.1
+```
+
+With uv:
+
+```console
+uv add mcpico
+uv add "mcpico[http]"
+uv add "mcpico[auth]"
 ```
 
 Python 3.12 or newer.
