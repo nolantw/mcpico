@@ -14,9 +14,12 @@ import asyncio
 import base64
 import hashlib
 import re
+import threading
 import time
+import webbrowser
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Protocol, override
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
@@ -29,6 +32,7 @@ __all__ = [
     "AuthorizationError",
     "ClientCredentials",
     "InMemoryTokenStorage",
+    "LoopbackBrowser",
     "OAuth",
     "TokenStorage",
     "Tokens",
@@ -45,6 +49,80 @@ def _s256(verifier: str) -> str:
     """The PKCE S256 code challenge for ``verifier`` (RFC 7636, section 4.2)."""
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+class LoopbackBrowser:
+    """An ``authorize`` callback for :class:`OAuth` that uses the system browser.
+
+    Opens the authorization URL and waits for the authorization server to redirect
+    back to a local HTTP listener (RFC 8252, section 7.3)::
+
+        browser = LoopbackBrowser()
+        auth = OAuth(authorize=browser, redirect_uri=browser.redirect_uri)
+
+    Args:
+        port: The local port to listen on; it must match the registered redirect URI.
+        host: The loopback address to listen on.
+        path: The redirect URI's path.
+        timeout: Seconds to wait for the redirect.
+        open_browser: Opens a URL for the user.
+    """
+
+    def __init__(
+        self,
+        port: int = 8765,
+        *,
+        host: str = "127.0.0.1",
+        path: str = "/callback",
+        timeout: float = 300.0,
+        open_browser: Callable[[str], object] = webbrowser.open,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.path = path
+        self.timeout = timeout
+        self.open_browser = open_browser
+        self.redirect_uri = f"http://{host}:{port}{path}"
+
+    async def __call__(self, url: str) -> str:
+        callback: list[str] = []
+        path, redirect_uri = self.path, self.redirect_uri
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if urlsplit(self.path).path != path:
+                    self.send_error(404)
+                    return
+                callback.append(redirect_uri + self.path.removeprefix(path))
+                body = b"Authorization complete. You can close this window."
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            @override
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        server = HTTPServer((self.host, self.port), Handler)  # bind before opening
+        server.timeout = 0.5
+        stop = threading.Event()
+        deadline = time.monotonic() + self.timeout
+
+        def serve() -> None:
+            with server:
+                while not callback and not stop.is_set() and time.monotonic() < deadline:
+                    server.handle_request()
+
+        try:
+            self.open_browser(url)
+            await asyncio.to_thread(serve)
+        finally:
+            stop.set()  # also ends the thread if this task is cancelled
+        if not callback:
+            raise AuthorizationError("timed out waiting for the authorization redirect")
+        return callback[0]
 
 
 class AuthorizationError(Exception):

@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
+import socket
+import threading
 import time
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -20,7 +22,13 @@ from starlette.routing import Mount, Route
 
 from mcpico import Client, Context, Server
 from mcpico.auth import InsufficientScopeError, ProtectedResource
-from mcpico.auth.client import AuthorizationError, ClientCredentials, OAuth, parse_challenge
+from mcpico.auth.client import (
+    AuthorizationError,
+    ClientCredentials,
+    LoopbackBrowser,
+    OAuth,
+    parse_challenge,
+)
 from mcpico.auth.jwt import JWTVerifier
 from mcpico.http import HttpTransport, create_app
 from mcpico.types import LATEST_PROTOCOL_VERSION, TextContent
@@ -305,3 +313,45 @@ async def test_flow_refuses_issuer_mix_up() -> None:
 def test_oauth_requires_secure_redirects() -> None:
     with pytest.raises(AuthorizationError, match="HTTPS"):
         OAuth(authorize=AuthorizationServer().authorize, redirect_uri="http://example.com/cb")
+
+
+def test_protected_resource_jwt() -> None:
+    resource = ProtectedResource.jwt(RESOURCE, issuer=ISSUER, keys=KEYS, required_scopes=("read",))
+    assert resource.authorization_servers == (ISSUER,)
+    assert resource.required_scopes == ("read",)
+    assert isinstance(resource.verifier, JWTVerifier)
+    assert (resource.verifier.issuer, resource.verifier.audience) == (ISSUER, RESOURCE)
+    with pytest.raises(ValueError, match="exactly one"):
+        ProtectedResource.jwt(RESOURCE, issuer=ISSUER)
+
+
+async def test_loopback_browser_returns_the_redirect() -> None:
+    def open_browser(url: str) -> None:
+        assert url == "https://as.example/authorize?x=1"
+
+        def visit() -> None:
+            assert httpx2.get(f"http://127.0.0.1:{port}/favicon.ico").status_code == 404
+            response = httpx2.get(f"{browser.redirect_uri}?code=c&state=s")
+            assert response.status_code == 200
+
+        threading.Thread(target=visit).start()
+
+    port = free_port()
+    browser = LoopbackBrowser(port, open_browser=open_browser)
+    assert browser.redirect_uri == f"http://127.0.0.1:{port}/callback"
+    assert (
+        await browser("https://as.example/authorize?x=1")
+        == f"{browser.redirect_uri}?code=c&state=s"
+    )
+
+
+async def test_loopback_browser_times_out() -> None:
+    browser = LoopbackBrowser(free_port(), timeout=0.1, open_browser=lambda url: None)
+    with pytest.raises(AuthorizationError, match="timed out"):
+        await browser("https://as.example/authorize")
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])

@@ -225,16 +225,11 @@ A server checks bearer tokens and publishes its Protected Resource Metadata:
 
 ```python
 from mcpico.auth import ProtectedResource
-from mcpico.auth.jwt import JWTVerifier
 
-auth = ProtectedResource(
-    verifier=JWTVerifier(
-        issuer="https://auth.example.com",
-        audience="https://mcp.example.com/mcp",
-        jwks_uri="https://auth.example.com/.well-known/jwks.json",
-    ),
-    resource="https://mcp.example.com/mcp",
-    authorization_servers=("https://auth.example.com",),
+auth = ProtectedResource.jwt(
+    "https://mcp.example.com/mcp",
+    issuer="https://auth.example.com",
+    jwks_uri="https://auth.example.com/.well-known/jwks.json",
     required_scopes=("mcp",),
 )
 server.run("http", host="0.0.0.0", port=8000, auth=auth)
@@ -242,29 +237,25 @@ server.run("http", host="0.0.0.0", port=8000, auth=auth)
 
 Handlers read the validated token from `ctx.access_token`, and can raise
 `InsufficientScopeError(["admin"])` to ask the client to step up. Implement `TokenVerifier` to
-validate tokens some other way, such as introspection.
+validate tokens some other way, such as introspection, and pass it to `ProtectedResource(...)`.
 
 A client uses `OAuth`, an `httpx2.Auth`. It discovers the authorization server, runs the
 authorization code flow with PKCE, and refreshes tokens:
 
 ```python
-from mcpico.auth.client import ClientCredentials, OAuth
+from mcpico.auth.client import ClientCredentials, LoopbackBrowser, OAuth
 
-
-async def authorize(url: str) -> str:
-    """Open ``url`` in a browser and return the URL the user was redirected to."""
-    ...
-
-
+browser = LoopbackBrowser(8765)  # opens the system browser, listens for the redirect
 oauth = OAuth(
-    authorize=authorize,
-    redirect_uri="http://localhost:8765/callback",
+    authorize=browser,
+    redirect_uri=browser.redirect_uri,
     credentials={"https://auth.example.com": ClientCredentials("my-client-id")},
 )
 client = Client(HttpTransport("https://mcp.example.com/mcp", auth=oauth))
 ```
 
-Without `authorize`, the client credentials grant is used. Instead of pre-registered credentials,
+`authorize` can be any async function that sends the user to a URL and returns the URL they were
+redirected to. Without it, the client credentials grant is used. Instead of pre-registered credentials,
 `client_metadata_url=` identifies the client with a Client ID Metadata Document.
 
 ## Scope

@@ -8,10 +8,13 @@ The core types here have no third-party dependencies. Server-side token validati
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 from urllib.parse import urlsplit
 
 import msgspec
+
+if TYPE_CHECKING:
+    from joserfc.jwk import KeySet
 
 __all__ = [
     "AccessToken",
@@ -92,6 +95,37 @@ class ProtectedResource:
             raise ValueError("resource must be an absolute URI without a fragment")
         if not self.authorization_servers:
             raise ValueError("at least one authorization server is required")
+
+    @classmethod
+    def jwt(
+        cls,
+        resource: str,
+        *,
+        issuer: str,
+        jwks_uri: str | None = None,
+        keys: KeySet | None = None,
+        scopes_supported: tuple[str, ...] | None = None,
+        required_scopes: tuple[str, ...] = (),
+        resource_name: str | None = None,
+        resource_documentation: str | None = None,
+    ) -> ProtectedResource:
+        """Accept JWT access tokens issued for ``resource`` by one authorization server.
+
+        Needs the ``auth`` extra. Give exactly one of ``jwks_uri`` or ``keys``; see
+        :class:`mcpico.auth.jwt.JWTVerifier`.
+        """
+        from .jwt import JWTVerifier  # optional dependency
+
+        verifier = JWTVerifier(issuer=issuer, audience=resource, jwks_uri=jwks_uri, keys=keys)
+        return cls(
+            verifier=verifier,
+            resource=resource,
+            authorization_servers=(issuer,),
+            scopes_supported=scopes_supported,
+            required_scopes=required_scopes,
+            resource_name=resource_name,
+            resource_documentation=resource_documentation,
+        )
 
     def metadata(self) -> ResourceMetadata:
         return ResourceMetadata(
