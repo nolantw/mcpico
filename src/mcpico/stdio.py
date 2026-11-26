@@ -127,8 +127,8 @@ class StdioTransport:
     """Launches an MCP server as a subprocess and talks to it over stdio.
 
     Args:
-        command: The executable to run.
-        args: Its arguments.
+        command: The executable to run, as a name or path.
+        args: Its arguments; paths are converted with :func:`os.fspath`.
         env: Environment variables for the server (default: inherit).
         cwd: Working directory for the server.
         stderr: Where the server's stderr goes (default: inherited from this process).
@@ -140,16 +140,16 @@ class StdioTransport:
 
     def __init__(
         self,
-        command: str,
-        args: Sequence[str] = (),
+        command: str | os.PathLike[str],
+        args: Sequence[str | os.PathLike[str]] = (),
         *,
         env: Mapping[str, str] | None = None,
         cwd: str | os.PathLike[str] | None = None,
         stderr: int | IO[Any] | None = None,
         shutdown_timeout: float = 5.0,
     ) -> None:
-        self.command = command
-        self.args = list(args)
+        self.command = os.fspath(command)
+        self.args = [os.fspath(arg) for arg in args]
         self.env = dict(env) if env is not None else None
         self.cwd = cwd
         self.stderr = stderr

@@ -94,19 +94,22 @@ it returns the question, and the client retries the request with the answer. The
 runs again from the start, and `elicit` calls that were already answered return their answers.
 
 ```python
+class Confirm(msgspec.Struct):
+    confirm: bool
+
+
 @server.tool
 def delete_project(name: str, ctx: Context) -> str:
-    answer = ctx.elicit(
-        f"Really delete {name}?",
-        {"type": "object", "properties": {"confirm": {"type": "boolean"}}},
-    )
-    if answer.action != "accept" or not (answer.content or {}).get("confirm"):
+    answer = ctx.elicit(f"Really delete {name}?", Confirm)
+    if answer is None or not answer.confirm:  # None: declined or cancelled
         return "Kept."
     ...
     return "Deleted."
 ```
 
-Code before an `elicit` call can run more than once, so keep side effects after the last one.
+The form is derived from the struct or dataclass, whose fields must be strings, numbers,
+booleans or enums (`X | None` makes a field optional). Pass a JSON Schema instead to get the raw
+`ElicitResult`. Code before an `elicit` call can run more than once, so keep side effects after the last one.
 `ctx.elicit_url(...)` sends the user to a URL instead. The state carried between rounds is signed,
 bound to the request and the caller, and expires. Pass `state_secret=` to `Server` when several
 processes serve the same clients.
@@ -174,7 +177,9 @@ async def main() -> None:
     async with Client(StdioTransport("python", ["server.py"])) as client:
         tools = await client.list_tools()
         result = await client.call_tool("add", {"a": 1, "b": 2})
-        print(result.structured_content)
+        print(result.parse(int))  # raises ToolError if the tool failed
+        note = await client.read_resource("notes://todo")
+        print(note.text)
 
 
 asyncio.run(main())
@@ -194,7 +199,8 @@ gets a 2025-11-25 `initialize` session instead, with the same client API (pass
 `SessionTransport` for that fallback). It handles pagination, validates structured
 results against the tool's output schema, and supports progress callbacks and per-request
 timeouts. A timeout or a cancelled task cancels
-the request on the server too.
+the request on the server too. `result.text` joins a result's text blocks, and a resource's
+`data` holds its decoded binary contents. `StdioTransport` also accepts paths.
 
 ```python
 from mcpico.types import ElicitRequest, ElicitResult

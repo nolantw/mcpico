@@ -19,6 +19,7 @@ from mcpico.errors import (
     METHOD_NOT_FOUND,
     MISSING_REQUIRED_CLIENT_CAPABILITY,
     MissingCapabilityError,
+    ToolError,
     UnsupportedVersionError,
 )
 from mcpico.http import create_app
@@ -38,6 +39,15 @@ from mcpico.types import (
 class Weather(msgspec.Struct):
     city: str
     celsius: float
+
+
+class Age(msgspec.Struct):
+    age: int
+    note: str | None = None
+
+
+class Address(msgspec.Struct):
+    home: Weather
 
 
 def make_server() -> Server:
@@ -62,10 +72,13 @@ def make_server() -> Server:
     @server.tool
     def greet(ctx: Context) -> str:
         name = ctx.elicit("Name?", {"type": "object", "properties": {"name": {"type": "string"}}})
-        age = ctx.elicit("Age?", {"type": "object", "properties": {"age": {"type": "integer"}}})
+        age = ctx.elicit("Age?", Age)
         assert name.content is not None
-        assert age.content is not None
-        return f"{name.content['name']} is {age.content['age']}"
+        return f"{name.content['name']} is {age.age}" if age else "declined"
+
+    @server.tool
+    def nested(ctx: Context) -> str:
+        return str(ctx.elicit("Where?", Address))
 
     @server.resource("file:///hello.txt", mime_type="text/plain")
     def hello() -> str:
@@ -92,12 +105,6 @@ def make_server() -> Server:
     return server
 
 
-def text(result: CallToolResult) -> str:
-    block = result.content[0]
-    assert isinstance(block, TextContent)
-    return block.text
-
-
 @pytest.fixture
 def server() -> Server:
     return make_server()
@@ -117,7 +124,7 @@ async def test_discover(server: Server) -> None:
 async def test_tools_schemas_and_paging(server: Server) -> None:
     async with Client(MemoryTransport(server)) as client:
         tools = {t.name: t for t in await client.list_tools()}  # spans several pages
-    assert set(tools) == {"add", "weather", "fail", "greet"}
+    assert set(tools) == {"add", "weather", "fail", "greet", "nested"}
     add = tools["add"]
     assert add.description == "Add two numbers."
     assert add.input_schema["required"] == ["a"]
@@ -135,11 +142,20 @@ async def test_call_tool(server: Server) -> None:
         )
         invalid = await client.call_tool("add", {"a": "x"})
         failed = await client.call_tool("fail")
-    assert result.structured_content == {"city": "Oslo", "celsius": 20.5}
+    assert result.parse(Weather) == Weather("Oslo", 20.5)
     assert progress == [(1, 2, "halfway")]
     assert invalid.is_error is True
     assert failed.is_error is True
-    assert "boom" in text(failed)
+    assert "boom" in failed.text
+    with pytest.raises(ToolError, match="boom") as info:
+        failed.parse(str)
+    assert info.value.result is failed
+
+
+def test_result_text_joins_text_blocks() -> None:
+    result = CallToolResult(content=[TextContent(text="a"), TextContent(text="b")])
+    assert result.text == "a\nb"
+    assert CallToolResult().text == ""
 
 
 async def test_unknown_tool_is_an_error(server: Server) -> None:
@@ -159,8 +175,30 @@ async def test_multi_round_elicitation(server: Server) -> None:
 
     async with Client(MemoryTransport(server), elicitation=answer) as client:
         result = await client.call_tool("greet")
-    assert text(result) == "Ada is 36"
+    assert result.text == "Ada is 36"
     assert questions == ["Name?", "Age?"]
+
+
+async def test_typed_elicitation(server: Server) -> None:
+    requests: list[ElicitRequest] = []
+
+    def answer(request: ElicitRequest) -> ElicitResult:
+        requests.append(request)
+        if request.message == "Name?":
+            return ElicitResult(action="accept", content={"name": "Ada"})
+        return ElicitResult(action="decline")
+
+    async with Client(MemoryTransport(server), elicitation=answer) as client:
+        declined = await client.call_tool("greet")
+        nested = await client.call_tool("nested")
+    assert declined.text == "declined"
+    assert requests[1].requested_schema == {
+        "type": "object",
+        "properties": {"age": {"type": "integer"}, "note": {"type": "string"}},
+        "required": ["age"],
+    }
+    assert nested.is_error
+    assert "forms are flat" in nested.text
 
 
 async def test_elicitation_requires_capability(server: Server) -> None:
@@ -179,8 +217,8 @@ async def test_resources(server: Server) -> None:
             await client.read_resource("users://x/missing")
     assert resource.uri == "file:///hello.txt"
     assert template.uri_template == "users://{uid}/avatar"
-    assert static.contents[0].text == "hi"
-    assert templated.contents[0].blob is not None
+    assert static.text == "hi"
+    assert templated.data == b"avatar 7"
     assert info.value.code == INVALID_PARAMS
     assert info.value.data == {"uri": "users://x/missing"}
 

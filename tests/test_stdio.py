@@ -13,10 +13,10 @@ from mcpico import Client, StdioTransport
 from mcpico.errors import RequestTimeoutError
 from mcpico.types import LATEST_PROTOCOL_VERSION, ElicitRequest, ElicitResult, TextContent
 
-SERVER = str(Path(__file__).with_name("stdio_server.py"))
+SERVER = Path(__file__).with_name("stdio_server.py")
 
 
-def transport(*args: str, shutdown_timeout: float = 5.0) -> StdioTransport:
+def transport(*args: str | Path, shutdown_timeout: float = 5.0) -> StdioTransport:
     return StdioTransport(sys.executable, list(args) or [SERVER], shutdown_timeout=shutdown_timeout)
 
 

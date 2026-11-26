@@ -16,11 +16,9 @@ from mcpico.http import HttpTransport, serve_async
 from mcpico.types import (
     LATEST_PROTOCOL_VERSION,
     LEGACY_PROTOCOL_VERSIONS,
-    CallToolResult,
     ElicitRequest,
     ElicitResult,
     JSONObject,
-    TextContent,
 )
 
 LEGACY = LEGACY_PROTOCOL_VERSIONS[0]
@@ -101,12 +99,6 @@ def ignore(*_: object) -> None:
     pass
 
 
-def text(result: CallToolResult) -> str:
-    block = result.content[0]
-    assert isinstance(block, TextContent)
-    return block.text
-
-
 def client(live: Running) -> Client:
     return Client(HttpTransport(live.url), timeout=10)
 
@@ -117,13 +109,13 @@ async def test_serves_requests(running: Running) -> None:
         assert discovered.supported_versions == [LATEST_PROTOCOL_VERSION]
         assert discovered.capabilities.tools is not None
         result = await c.call_tool("echo", {"text": "hi"})
-    assert text(result) == "hi"
+    assert result.text == "hi"
 
 
 async def test_concurrent_calls(running: Running) -> None:
     async with client(running) as c:
         results = await asyncio.gather(*(c.call_tool("echo", {"text": str(i)}) for i in range(50)))
-    assert [text(r) for r in results] == [str(i) for i in range(50)]
+    assert [r.text for r in results] == [str(i) for i in range(50)]
 
 
 async def test_streams_progress(running: Running) -> None:
@@ -226,8 +218,8 @@ async def test_both_revisions_share_one_endpoint(running: Running) -> None:
         new, old = await asyncio.gather(modern.call_tool("ask"), legacy.call_tool("ask"))
         counted = await legacy.call_tool("count", {"n": 3}, progress=lambda p, t, m: seen.append(p))
         assert [t.name for t in await legacy.list_tools()] == ["echo", "ask", "count", "hang"]
-    assert text(new) == f"Ada via {LATEST_PROTOCOL_VERSION}"
-    assert text(old) == f"Ada via {LEGACY}"
+    assert new.text == f"Ada via {LATEST_PROTOCOL_VERSION}"
+    assert old.text == f"Ada via {LEGACY}"
     assert counted.structured_content == 3
     assert seen == [1, 2, 3]
 
@@ -238,7 +230,7 @@ async def test_client_falls_back_to_a_legacy_only_server() -> None:
         Client(HttpTransport(live.url), elicitation=answer, timeout=10) as c,
     ):
         assert (await c.discover()).supported_versions == [LEGACY]
-        assert text(await c.call_tool("ask")) == f"Ada via {LEGACY}"
+        assert (await c.call_tool("ask")).text == f"Ada via {LEGACY}"
 
 
 async def test_legacy_sessions(running: Running) -> None:

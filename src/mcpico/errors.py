@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, override
+from typing import TYPE_CHECKING, Any, override
+
+if TYPE_CHECKING:
+    from .types import CallToolResult
 
 __all__ = [
     "HEADER_MISMATCH",
@@ -18,6 +21,7 @@ __all__ = [
     "MissingCapabilityError",
     "ProtocolViolationError",
     "RequestTimeoutError",
+    "ToolError",
     "UnsupportedVersionError",
 ]
 
@@ -101,3 +105,11 @@ class RequestTimeoutError(TimeoutError):
 
 class ConnectionClosedError(ConnectionError):
     """The transport closed before a response was received."""
+
+
+class ToolError(Exception):
+    """A tool call failed. Raised locally by :meth:`CallToolResult.parse`, never sent."""
+
+    def __init__(self, result: CallToolResult) -> None:
+        super().__init__(result.text or "the tool call failed")
+        self.result = result

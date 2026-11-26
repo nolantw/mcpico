@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, overload
 
 import msgspec
 
@@ -86,8 +86,21 @@ class Context:
             params["message"] = message
         await self._send("notifications/progress", params)
 
-    def elicit(self, message: str, schema: JSONObject, *, key: str | None = None) -> ElicitResult:
-        """Ask the user to fill in a form described by a flat JSON Schema object.
+    @overload
+    def elicit[T](self, message: str, schema: type[T], *, key: str | None = None) -> T | None: ...
+    @overload
+    def elicit(
+        self, message: str, schema: JSONObject, *, key: str | None = None
+    ) -> ElicitResult: ...
+    def elicit(
+        self, message: str, schema: type[Any] | JSONObject, *, key: str | None = None
+    ) -> Any:
+        """Ask the user to fill in a form.
+
+        ``schema`` is either a type (a struct or dataclass whose fields are strings,
+        numbers, booleans or enums, optionally ``| None``) or a flat JSON Schema
+        object. Given a type, the answer is returned as an instance of it, or ``None``
+        if the user declined or cancelled; given a schema, the :class:`ElicitResult`.
 
         Elicitation is stateless: the first time this runs, the request ends with an
         ``InputRequiredResult``; the client asks the user and retries, and on the retry
@@ -95,7 +108,11 @@ class Context:
         Handlers must therefore be deterministic up to their ``elicit`` calls, and keys
         (auto-assigned by call order unless given) must identify the same question.
         """
-        return self._elicit(ElicitRequest(message=message, requested_schema=schema), key)
+        if isinstance(schema, dict):
+            return self._elicit(ElicitRequest(message=message, requested_schema=schema), key)
+        request = ElicitRequest(message=message, requested_schema=_form_schema(schema))
+        result = self._elicit(request, key)
+        return msgspec.convert(result.content or {}, schema) if result.action == "accept" else None
 
     def elicit_url(self, message: str, url: str, *, key: str | None = None) -> ElicitResult:
         """Ask the user to complete an out-of-band interaction at ``url``.
@@ -136,3 +153,47 @@ class Context:
                 f"client does not support {mode} mode elicitation",
                 {"requiredCapabilities": {"elicitation": {mode: {}}}},
             )
+
+
+_FORM_TYPES = frozenset({"string", "number", "integer", "boolean"})
+
+
+def _form_schema(tp: type[Any]) -> JSONObject:
+    """The flat form schema elicitation requires, derived from ``tp``."""
+    from ._functions import json_schema  # _functions imports this module
+
+    schema = json_schema(tp)
+    defs: JSONObject = schema.pop("$defs", {})
+    if schema.get("type") != "object":
+        raise TypeError(f"cannot elicit {tp!r}: use a struct or dataclass")
+
+    def resolve(node: JSONObject) -> JSONObject:
+        ref = node.get("$ref")
+        return dict(defs[ref.rsplit("/", 1)[-1]]) if isinstance(ref, str) else dict(node)
+
+    properties: JSONObject = {}
+    for name, node in schema.get("properties", {}).items():
+        prop = resolve(node)
+        options = [o for o in prop.pop("anyOf", ()) if o != {"type": "null"}]
+        if len(options) == 1:  # ``X | None``: an optional field of type X
+            prop = {**prop, **resolve(options[0])}
+            if prop.get("default", ...) is None:
+                del prop["default"]
+        items = prop.get("items")
+        if prop.get("type") == "array" and isinstance(items, dict):
+            prop["items"] = resolve(items)  # pyright: ignore[reportUnknownArgumentType]
+        if not _is_form_field(prop):
+            raise TypeError(
+                f"cannot elicit {tp!r}: field {name!r} must be a string, number, boolean,"
+                " enum or list of enum values; forms are flat"
+            )
+        properties[name] = prop
+    schema["properties"] = properties
+    return schema
+
+
+def _is_form_field(prop: JSONObject) -> bool:
+    if prop.get("type") == "array":
+        items = prop.get("items")
+        return isinstance(items, dict) and "enum" in items
+    return "enum" in prop or prop.get("type") in _FORM_TYPES

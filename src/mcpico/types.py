@@ -7,9 +7,12 @@ specification. ``_meta`` is exposed as ``meta``.
 
 from __future__ import annotations
 
+import base64
 from typing import Any, Literal
 
 import msgspec
+
+from .errors import ToolError
 
 __all__ = [
     "LATEST_PROTOCOL_VERSION",
@@ -296,6 +299,22 @@ class CallToolResult(_Result, kw_only=True, frozen=True):
     structured_content: Any = None
     is_error: bool = False
 
+    @property
+    def text(self) -> str:
+        """The text of all text content blocks, joined by newlines."""
+        return "\n".join(block.text for block in self.content if isinstance(block, TextContent))
+
+    def parse[T](self, cls: type[T], /) -> T:
+        """The structured content as an instance of ``cls``.
+
+        Raises:
+            ToolError: The tool failed.
+            msgspec.ValidationError: The structured content does not match ``cls``.
+        """
+        if self.is_error:
+            raise ToolError(self)
+        return msgspec.convert(self.structured_content, cls)
+
 
 class Resource(_Model, kw_only=True, frozen=True):
     uri: str
@@ -332,6 +351,16 @@ class ListResourceTemplatesResult(_CacheableResult, kw_only=True, frozen=True):
 
 class ReadResourceResult(_CacheableResult, kw_only=True, frozen=True):
     contents: list[ResourceContents]
+
+    @property
+    def text(self) -> str:
+        """The text of all text contents, joined by newlines."""
+        return "\n".join(c.text for c in self.contents if c.text is not None)
+
+    @property
+    def data(self) -> bytes:
+        """The decoded bytes of all blob contents, concatenated."""
+        return b"".join(base64.b64decode(c.blob) for c in self.contents if c.blob is not None)
 
 
 class PromptArgument(_Model, kw_only=True, frozen=True):
