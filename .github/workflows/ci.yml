@@ -13,10 +13,10 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - run: uv run ruff format --check .
       - run: uv run ruff check .
-      - run: uv run pyright
-      - run: uv run mypy
-      - run: uv run pyrefly check
-      - run: uv run ty check
+      - run: uv run --extra all pyright
+      - run: uv run --extra all mypy
+      - run: uv run --extra all pyrefly check
+      - run: uv run --extra all ty check
         continue-on-error: true
 
   test:
@@ -31,14 +31,14 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           python-version: ${{ matrix.python }}
-      - run: uv run pytest
+      - run: uv run --extra all pytest
 
   conformance:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.0
-      - run: uv run python tests/conformance/run.py
+      - run: uv run --extra all python tests/conformance/run.py
 
   docs:
     runs-on: ubuntu-latest
