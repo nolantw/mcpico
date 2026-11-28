@@ -8,6 +8,7 @@ import secrets
 import socket
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -81,7 +82,8 @@ async def test_jwt_verifier_rejects_foreign_keys_and_garbage() -> None:
     assert await verifier().verify("not-a-jwt") is None
 
 
-async def test_jwt_verifier_fetches_jwks() -> None:
+async def test_jwt_verifier_fetches_jwks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mcpico.auth.jwt.time", SimpleNamespace(monotonic=lambda: 0.0))
     jwks = KEYS.as_dict()
 
     def handler(request: httpx2.Request) -> httpx2.Response:

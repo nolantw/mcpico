@@ -54,7 +54,7 @@ class JWTVerifier:
         self.leeway = leeway
         self.refresh_interval = refresh_interval
         self._keys = keys
-        self._fetched = 0.0
+        self._fetched = float("-inf")  # The first fetch must bypass the refresh interval.
         self._lock = asyncio.Lock()
         self._client = client
 
