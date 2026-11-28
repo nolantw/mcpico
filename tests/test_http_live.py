@@ -187,8 +187,11 @@ async def test_shutdown_releases_port_and_tasks(running: Running) -> None:
         await c.call_tool("echo", {"text": "x"})
     await running.stop()
     port = int(running.url.split(":")[2].split("/")[0])
+    # Closed connections can prevent rebinding on Linux after the listener exits.
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1", port))
+        sock.settimeout(5)
+        with pytest.raises(ConnectionRefusedError):
+            sock.connect(("127.0.0.1", port))
     leftovers = asyncio.all_tasks() - {asyncio.current_task()}
     assert not leftovers
 
