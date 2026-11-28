@@ -7,6 +7,7 @@ import types
 import typing
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, TypeAliasType
 
 import msgspec
@@ -74,7 +75,10 @@ def _is_context(annotation: Any) -> bool:
 def inspect_function(fn: Callable[..., Any], *, name: str, typed: bool = True) -> Signature:
     """Inspect ``fn``. With ``typed``, build a struct validating its arguments."""
     sig = inspect.signature(fn)
-    hints = typing.get_type_hints(fn, include_extras=True)
+    target = fn
+    hints = typing.get_type_hints(
+        target.func if isinstance(target, partial) else target, include_extras=True
+    )
     context_param: str | None = None
     params: list[inspect.Parameter] = []
     for param in sig.parameters.values():
