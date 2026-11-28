@@ -1,8 +1,16 @@
 ---
 import Layout from '@/layouts/Layout.astro';
-import { NotFound } from '@/components/home';
+import { Home } from '@/components/home';
+import { basePath } from '@/lib/shared';
 ---
 
 <Layout title="Not Found">
-  <NotFound client:load pathname={Astro.url.pathname} params={Astro.params} />
+  <Home client:load pathname={Astro.url.pathname} params={Astro.params}>
+    <main class="flex flex-1 flex-col items-center justify-center gap-4 px-8 text-center">
+      <h1 class="text-4xl font-semibold">404 · Page not found</h1>
+      <a class="rounded-full bg-fd-primary px-5 py-2.5 text-fd-primary-foreground" href={`${basePath}/`}>
+        Back to home
+      </a>
+    </main>
+  </Home>
 </Layout>

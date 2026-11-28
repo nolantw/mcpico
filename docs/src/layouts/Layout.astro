@@ -1,5 +1,6 @@
 ---
 import { ClientRouter } from 'astro:transitions';
+import { basePath } from '@/lib/shared';
 import '@/styles/global.css';
 
 interface Props {
@@ -15,7 +16,7 @@ const { title, description, image } = Astro.props;
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/svg+xml" href={`${basePath}/icon.svg`} />
     <title>{title}</title>
     {description && <meta name="description" content={description} />}
     {image && <meta property="og:image" content={image} />}

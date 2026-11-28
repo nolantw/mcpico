@@ -4,6 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import fumadocs from "@fumadocs/astro";
 
 export default defineConfig({
+  base: process.env.DOCS_BASE_PATH ?? "/",
   integrations: [
     fumadocs({
       components: "./src/components/mdx.tsx",

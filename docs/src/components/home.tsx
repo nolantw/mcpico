@@ -1,5 +1,4 @@
 import { HomeLayout } from "fumadocs-ui/layouts/home";
-import { DefaultNotFound } from "fumadocs-ui/layouts/home/not-found";
 import { Provider, type ProviderProps } from "@/components/provider";
 import { baseOptions } from "@/lib/layout.shared";
 
@@ -11,13 +10,5 @@ export function Home({ children, ...props }: ProviderProps) {
     <Provider {...props}>
       <HomeLayout {...baseOptions()}>{children}</HomeLayout>
     </Provider>
-  );
-}
-
-export function NotFound(props: ProviderProps) {
-  return (
-    <Home {...props}>
-      <DefaultNotFound />
-    </Home>
   );
 }

@@ -103,5 +103,6 @@ function build(path: string): ModuleInterface {
 }
 
 await rm(OUT, { recursive: true, force: true });
-await Python.write(Python.convert(build("mcpico"), { baseUrl: "/docs/api" }), OUT);
+const basePath = (process.env.DOCS_BASE_PATH ?? "").replace(/\/$/, "");
+await Python.write(Python.convert(build("mcpico"), { baseUrl: `${basePath}/docs/api` }), OUT);
 await Bun.write(`${OUT}/meta.json`, JSON.stringify({ title: "API Reference" }));

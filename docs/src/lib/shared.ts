@@ -1,8 +1,9 @@
 import { createGetUrl } from "fumadocs-core/source";
 
 export const appName = "MCPico";
-export const docsRoute = "/docs";
-export const docsImageRoute = "/og/docs";
+export const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
+export const docsRoute = `${basePath}/docs`;
+export const docsImageRoute = `${basePath}/og/docs`;
 
 const getImageUrl = createGetUrl(docsImageRoute);
 
