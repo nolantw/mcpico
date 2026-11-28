@@ -1,7 +1,7 @@
 [project]
 authors = [{ name = "Nolan", email = "300344883+nolantw@users.noreply.github.com" }]
 name = "mcpico"
-version = "0.1.1"
+version = "0.1.2"
 description = "A lightweight, fully typed Python SDK for the Model Context Protocol"
 readme = "README.md"
 license = "MIT"
