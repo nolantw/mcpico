@@ -27,6 +27,7 @@ from .errors import (
     RequestTimeoutError,
     UnsupportedVersionError,
 )
+from .jsonrpc import JSONObject
 from .types import (
     LATEST_PROTOCOL_VERSION,
     LEGACY_PROTOCOL_VERSIONS,
@@ -62,7 +63,6 @@ __all__ = ["Client", "ElicitationHandler", "ProgressHandler", "Subscription"]
 
 logger = logging.getLogger("mcpico.client")
 
-type JSONObject = dict[str, Any]
 type ElicitationHandler = Callable[[ElicitRequest], Awaitable[ElicitResult] | ElicitResult]
 # How the server is spoken to: not yet known, per-request metadata, or an
 # initialize session (2025-11-25).

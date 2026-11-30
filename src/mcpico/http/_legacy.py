@@ -9,7 +9,7 @@ the session's notification stream and DELETE ends the session.
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable
 from typing import TYPE_CHECKING, Protocol
 
 from sse_starlette import EventSourceResponse
@@ -17,15 +17,13 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from .. import jsonrpc
-from .._legacy import LegacySession
+from .._legacy import LegacySession, Run, Send
 from ..auth import AccessToken
 from ..errors import INVALID_REQUEST, MCPError
 
 if TYPE_CHECKING:
     from .._server import Server
 
-type Outgoing = jsonrpc.Request | jsonrpc.Notification
-type Run = Callable[[Callable[[Outgoing], Awaitable[None]]], Awaitable[jsonrpc.Response]]
 
 #: Seconds of inactivity after which a session is forgotten.
 SESSION_IDLE_TIMEOUT = 3600.0
@@ -110,7 +108,7 @@ class LegacySessions:
                 return Response(status_code=202)
             case jsonrpc.Request():
 
-                def run(send: Callable[[Outgoing], Awaitable[None]]) -> Awaitable[jsonrpc.Response]:
+                def run(send: Send) -> Awaitable[jsonrpc.Response]:
                     return session.handle(message, send, access_token=access)
 
                 return await respond(request, message.id, run, stateless=False)

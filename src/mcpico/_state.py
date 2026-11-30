@@ -12,11 +12,10 @@ import hashlib
 import hmac
 import secrets
 import time
-from typing import Any
 
 import msgspec
 
-type JSONObject = dict[str, Any]
+from .jsonrpc import JSONObject
 
 # Parameters that change between rounds and therefore are not part of the request identity.
 _VOLATILE = frozenset({"_meta", "inputResponses", "requestState"})

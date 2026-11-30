@@ -53,7 +53,7 @@ uv add "mcpico[http]"
 uv add "mcpico[auth]"
 ```
 
-Python 3.12 or newer.
+Python 3.13 or newer.
 
 ## Servers
 

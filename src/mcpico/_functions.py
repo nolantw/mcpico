@@ -13,7 +13,7 @@ from typing import Any, TypeAliasType
 import msgspec
 
 from ._context import Context
-from .jsonrpc import as_list, as_object
+from .jsonrpc import JSONObject, as_list, as_object
 from .types import (
     AudioContent,
     CallToolResult,
@@ -23,8 +23,6 @@ from .types import (
     ResourceLink,
     TextContent,
 )
-
-type JSONObject = dict[str, Any]
 
 _CONTENT_CLASSES: tuple[type, ...] = (
     TextContent, ImageContent, AudioContent, ResourceLink, EmbeddedResource,
@@ -69,7 +67,8 @@ class Signature:
 
 def _is_context(annotation: Any) -> bool:
     return annotation is Context or (
-        typing.get_origin(annotation) is typing.Annotated and annotation.__origin__ is Context
+        typing.get_origin(annotation) is typing.Annotated
+        and typing.get_args(annotation)[0] is Context
     )
 
 
@@ -154,7 +153,7 @@ def is_unstructured(tp: Any) -> bool:
         return True
     origin = typing.get_origin(tp)
     if origin is typing.Annotated:
-        return is_unstructured(tp.__origin__)
+        return is_unstructured(typing.get_args(tp)[0])
     if origin in (types.UnionType, typing.Union):
         return all(is_unstructured(arg) for arg in typing.get_args(tp))
     if origin is list:

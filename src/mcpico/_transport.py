@@ -106,7 +106,7 @@ class MemoryTransport:
 
         async def stream() -> AsyncIterator[Incoming]:
             while True:
-                getter = asyncio.ensure_future(queue.get())
+                getter = asyncio.create_task(queue.get())
                 done, _ = await asyncio.wait({getter, task}, return_when=asyncio.FIRST_COMPLETED)
                 if getter not in done:
                     getter.cancel()

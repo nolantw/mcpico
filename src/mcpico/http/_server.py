@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import logging
 import os
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,7 +21,7 @@ from starlette.routing import Route
 
 from .. import jsonrpc
 from .._headers import decode_value, matches
-from .._legacy import is_legacy, legacy_versions
+from .._legacy import Outgoing, Run, Send, is_legacy, legacy_versions
 from ..auth import AccessToken, InsufficientScopeError, ProtectedResource
 from ..errors import (
     HEADER_MISMATCH,
@@ -36,8 +36,6 @@ from ._legacy import LegacySessions
 if TYPE_CHECKING:
     from .._server import Server
 
-type Outgoing = jsonrpc.Request | jsonrpc.Notification
-type Run = Callable[[Callable[[Outgoing], Awaitable[None]]], Awaitable[jsonrpc.Response]]
 
 __all__ = ["create_app", "serve_async"]
 
@@ -198,7 +196,7 @@ class _Endpoint:
         if error is not None:
             return _error(_status(error), error, message.id)
 
-        def run(send: Callable[[Outgoing], Awaitable[None]]) -> Awaitable[jsonrpc.Response]:
+        def run(send: Send) -> Awaitable[jsonrpc.Response]:
             async def notify(method: str, params: dict[str, Any]) -> None:
                 await send(jsonrpc.Notification(method, params))
 
@@ -225,7 +223,7 @@ class _Endpoint:
 
         task = asyncio.create_task(process())
         disconnected = asyncio.create_task(_wait_disconnect(request))
-        getter = asyncio.ensure_future(queue.get())
+        getter = asyncio.create_task(queue.get())
         await asyncio.wait({getter, disconnected}, return_when=asyncio.FIRST_COMPLETED)
         disconnected.cancel()
         if not getter.done():  # the client went away: that cancels the request

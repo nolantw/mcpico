@@ -10,11 +10,9 @@ import msgspec
 from ._schema import Validator
 from .auth import AccessToken
 from .errors import MissingCapabilityError
-from .jsonrpc import as_object
+from .jsonrpc import JSONObject, RequestId, as_object
 from .types import ClientCapabilities, ElicitRequest, ElicitResult, Implementation, InputRequest
 
-type JSONObject = dict[str, Any]
-type RequestId = str | int
 type SendNotification = Callable[[str, JSONObject], Awaitable[None]]
 
 # Requests that may answer with an InputRequiredResult.

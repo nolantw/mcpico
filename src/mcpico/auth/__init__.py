@@ -8,7 +8,7 @@ The core types here have no third-party dependencies. Server-side token validati
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, Self, cast
 from urllib.parse import urlsplit
 
 import msgspec
@@ -108,7 +108,7 @@ class ProtectedResource:
         required_scopes: tuple[str, ...] = (),
         resource_name: str | None = None,
         resource_documentation: str | None = None,
-    ) -> ProtectedResource:
+    ) -> Self:
         """Accept JWT access tokens issued for ``resource`` by one authorization server.
 
         Needs the ``auth`` extra. Give exactly one of ``jwks_uri`` or ``keys``; see

@@ -9,7 +9,7 @@ import logging
 import os
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, Literal, TypedDict, TypeGuard, Unpack, overload
+from typing import Any, Literal, TypedDict, TypeIs, Unpack, overload
 
 import msgspec
 
@@ -35,10 +35,12 @@ from .errors import (
     MCPError,
     UnsupportedVersionError,
 )
+from .jsonrpc import JSONObject
 from .types import (
     LEGACY_PROTOCOL_VERSIONS,
     SUPPORTED_PROTOCOL_VERSIONS,
     AudioContent,
+    CacheScope,
     CallToolResult,
     ClientCapabilities,
     CompleteResult,
@@ -79,8 +81,6 @@ __all__ = ["CompletionHandler", "HttpOptions", "Server"]
 
 logger = logging.getLogger("mcpico")
 
-type JSONObject = dict[str, Any]
-type CacheScope = Literal["public", "private"]
 type CompletionHandler = Callable[
     [PromptReference | ResourceTemplateReference, str, str, dict[str, str]],
     Awaitable[list[str] | Completion] | list[str] | Completion,
@@ -976,7 +976,7 @@ def _items(value: object) -> list[object]:
     return [value] if items is None else items
 
 
-def _is_content(value: object) -> TypeGuard[ContentBlock]:
+def _is_content(value: object) -> TypeIs[ContentBlock]:
     return isinstance(
         value, TextContent | ImageContent | AudioContent | ResourceLink | EmbeddedResource
     )

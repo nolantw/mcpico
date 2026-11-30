@@ -8,11 +8,12 @@ specification. ``_meta`` is exposed as ``meta``.
 from __future__ import annotations
 
 import base64
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import msgspec
 
 from .errors import ToolError
+from .jsonrpc import JSONObject
 
 __all__ = [
     "LATEST_PROTOCOL_VERSION",
@@ -20,6 +21,7 @@ __all__ = [
     "SUPPORTED_PROTOCOL_VERSIONS",
     "Annotations",
     "AudioContent",
+    "CacheScope",
     "CallToolResult",
     "ClientCapabilities",
     "CompleteResult",
@@ -28,6 +30,7 @@ __all__ = [
     "DiscoverResult",
     "ElicitRequest",
     "ElicitResult",
+    "ElicitValue",
     "ElicitationCapability",
     "EmbeddedResource",
     "GetPromptResult",
@@ -68,7 +71,6 @@ SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (LATEST_PROTOCOL_VERSION,)
 #: Initialize-based revisions, served by the legacy layer (``mcpico._legacy``).
 LEGACY_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-11-25",)
 
-type JSONObject = dict[str, Any]
 type Role = Literal["user", "assistant"]
 type CacheScope = Literal["public", "private"]
 
@@ -246,7 +248,7 @@ class InputRequest(_Model, kw_only=True, frozen=True):
     params: JSONObject = msgspec.field(default_factory=dict[str, Any])
 
     @classmethod
-    def elicit(cls, request: ElicitRequest) -> InputRequest:
+    def elicit(cls, request: ElicitRequest) -> Self:
         return cls(method="elicitation/create", params=msgspec.to_builtins(request))
 
 

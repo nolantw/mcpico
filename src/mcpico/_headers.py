@@ -8,9 +8,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from .jsonrpc import as_object
+from .jsonrpc import JSONObject, as_object
 
-type JSONObject = dict[str, Any]
 type HeaderType = Literal["string", "integer", "boolean"]
 
 _TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")

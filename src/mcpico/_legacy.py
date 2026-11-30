@@ -31,6 +31,7 @@ from ._server import (
     _Listener,  # pyright: ignore[reportPrivateUsage]
 )
 from .errors import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, MCPError
+from .jsonrpc import JSONObject
 from .types import (
     LEGACY_PROTOCOL_VERSIONS,
     ClientCapabilities,
@@ -44,9 +45,9 @@ if TYPE_CHECKING:
 
 __all__ = ["LegacySession", "is_legacy", "legacy_versions"]
 
-type JSONObject = dict[str, Any]
 type Outgoing = jsonrpc.Request | jsonrpc.Notification
 type Send = Callable[[Outgoing], Awaitable[None]]
+type Run = Callable[[Send], Awaitable[jsonrpc.Response]]
 
 _STATELESS_ONLY = frozenset({"server/discover", "subscriptions/listen"})
 _NEW_RESULT_FIELDS = ("resultType", "ttlMs", "cacheScope")

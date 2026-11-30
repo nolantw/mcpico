@@ -13,7 +13,7 @@ from typing import IO, TYPE_CHECKING, Any
 
 from . import jsonrpc
 from ._legacy import LegacySession, is_legacy, legacy_versions
-from ._transport import RequestHandler
+from ._transport import Incoming, RequestHandler
 from .errors import ConnectionClosedError, MCPError
 
 if TYPE_CHECKING:
@@ -25,8 +25,6 @@ logger = logging.getLogger("mcpico.stdio")
 
 MAX_LINE = 32 * 1024 * 1024
 _SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
-
-type Incoming = jsonrpc.Notification | jsonrpc.Response
 
 
 async def serve_stdio(

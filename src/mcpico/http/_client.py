@@ -10,12 +10,11 @@ from contextlib import asynccontextmanager
 import httpx2
 
 from .. import jsonrpc
-from .._transport import RequestHandler
+from .._transport import Incoming, RequestHandler
 from ..errors import ConnectionClosedError, MCPError
 
 __all__ = ["HttpTransport"]
 
-type Incoming = jsonrpc.Notification | jsonrpc.Response
 
 _DEFAULT_TIMEOUT = httpx2.Timeout(30.0, read=None)  # streams may stay quiet for a long time
 

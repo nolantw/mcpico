@@ -6,9 +6,7 @@ from typing import Any
 
 import jsonschema_rs
 
-from .jsonrpc import as_list, as_object
-
-type JSONObject = dict[str, Any]
+from .jsonrpc import JSONObject, as_list, as_object
 
 # Bounds that keep a hostile schema from becoming a denial-of-service vector.
 MAX_SCHEMA_DEPTH = 64

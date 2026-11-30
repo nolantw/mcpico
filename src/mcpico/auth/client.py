@@ -31,6 +31,7 @@ from . import strings
 
 __all__ = [
     "AuthorizationError",
+    "AuthorizeCallback",
     "ClientCredentials",
     "InMemoryTokenStorage",
     "LoopbackBrowser",
