@@ -6,7 +6,7 @@ import re
 from urllib.parse import unquote
 
 _EXPRESSION = re.compile(r"\{([^}]*)\}")
-_VARNAME = re.compile(r"^[A-Za-z0-9_]+$")
+_VARNAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
 
 
 class UriTemplate:
@@ -25,11 +25,14 @@ class UriTemplate:
         pattern: list[str] = []
         pos = 0
         for match in _EXPRESSION.finditer(template):
-            pattern.append(re.escape(template[pos : match.start()]))
+            literal = template[pos : match.start()]
+            if "}" in literal:
+                raise ValueError(f"malformed URI template {template!r}")
+            pattern.append(re.escape(literal))
             expr = match.group(1)
             reserved = expr.startswith("+")
             name = expr[1:] if reserved else expr
-            if not _VARNAME.match(name):
+            if not _VARNAME.fullmatch(name):
                 raise ValueError(f"unsupported URI template expression {{{expr}}} in {template!r}")
             if name in self.variables:
                 raise ValueError(f"duplicate URI template variable {name!r} in {template!r}")

@@ -55,15 +55,18 @@ class HttpTransport:
             self._client = httpx2.AsyncClient(timeout=_DEFAULT_TIMEOUT, follow_redirects=False)
 
     async def close(self) -> None:
-        if self._session_id is not None and self._client is not None:
-            with contextlib.suppress(httpx2.HTTPError):
-                await self._client.delete(self.url, headers=self._session_headers())
-        self._session_id = None
-        for task in self._replies:
-            task.cancel()
         client, self._client = self._client, None
-        if client is not None and self._owns_client:
-            await client.aclose()
+        try:
+            if self._session_id is not None and client is not None:
+                auth = self.auth if self.auth is not None else httpx2.USE_CLIENT_DEFAULT
+                with contextlib.suppress(httpx2.HTTPError):
+                    await client.delete(self.url, headers=self._session_headers(), auth=auth)
+        finally:
+            self._session_id = None
+            for task in self._replies:
+                task.cancel()
+            if client is not None and self._owns_client:
+                await client.aclose()
 
     @asynccontextmanager
     async def send(

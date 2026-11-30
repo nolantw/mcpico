@@ -12,8 +12,8 @@ from .jsonrpc import JSONObject, as_object
 
 type HeaderType = Literal["string", "integer", "boolean"]
 
-_TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
-_SAFE_VALUE = re.compile(r"^[\x20-\x7e\t]*$")
+_TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+_SAFE_VALUE = re.compile(r"[\x20-\x7e\t]*")
 _PREFIX, _SUFFIX = "=?base64?", "?="
 MAX_SAFE_INTEGER = 2**53 - 1
 
@@ -65,7 +65,7 @@ def header_params(input_schema: JSONObject) -> list[HeaderParam]:
             name = node["x-mcp-header"]
             if path is None or not path:
                 raise ValueError("x-mcp-header must be on a property reachable via 'properties'")
-            if not isinstance(name, str) or not _TOKEN.match(name):
+            if not isinstance(name, str) or not _TOKEN.fullmatch(name):
                 raise ValueError(f"x-mcp-header {name!r} is not a valid HTTP field-name token")
             kind = node.get("type")
             if kind not in ("string", "integer", "boolean"):
@@ -105,7 +105,7 @@ def encode_value(value: str | int | bool) -> str:
     else:
         text = value
     sentinel = text.startswith(_PREFIX) and text.endswith(_SUFFIX)
-    if sentinel or text != text.strip() or not _SAFE_VALUE.match(text):
+    if sentinel or text != text.strip() or not _SAFE_VALUE.fullmatch(text):
         return _PREFIX + base64.b64encode(text.encode()).decode("ascii") + _SUFFIX
     return text
 
@@ -118,7 +118,7 @@ def decode_value(header: str) -> str:
             return raw.decode()
         except (binascii.Error, UnicodeDecodeError):
             raise ValueError("malformed Base64 header value") from None
-    if not _SAFE_VALUE.match(header):
+    if not _SAFE_VALUE.fullmatch(header):
         raise ValueError("header value contains invalid characters")
     return header
 

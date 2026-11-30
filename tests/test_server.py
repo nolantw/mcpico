@@ -18,6 +18,7 @@ from mcpico.errors import (
     METHOD_NOT_FOUND,
     MISSING_REQUIRED_CLIENT_CAPABILITY,
     MissingCapabilityError,
+    ProtocolViolationError,
     ToolError,
     UnsupportedVersionError,
 )
@@ -444,3 +445,76 @@ def test_version_error_ignores_malformed_data() -> None:
     assert isinstance(error, UnsupportedVersionError)
     assert error.supported == []
     assert error.requested is None
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("tools/call", {"name": "add", "arguments": []}),
+        ("prompts/get", {"name": "review", "arguments": ""}),
+        ("subscriptions/listen", {"notifications": False}),
+        ("tools/list", {"cursor": 1}),
+        (
+            "completion/complete",
+            {"ref": {"type": "ref/prompt", "name": "review"}, "argument": {"name": "code"}},
+        ),
+    ],
+)
+async def test_malformed_params_are_rejected(
+    server: Server, method: str, params: dict[str, Any]
+) -> None:
+    async with asyncio.timeout(5):
+        response = await server.handle(request(method, **params), discard)
+    assert response.error is not None
+    assert response.error.code == INVALID_PARAMS
+
+
+async def test_repeated_cursor_is_an_error() -> None:
+    class Looping(Server):
+        @override
+        async def handle(
+            self, request: jsonrpc.Request, send: Any, *, access_token: Any = None
+        ) -> jsonrpc.Response:
+            return jsonrpc.Response(request.id, result={"tools": [], "nextCursor": "same"})
+
+    transport = MemoryTransport(Looping("looping"))
+    async with Client(transport, protocol_versions=[LATEST_PROTOCOL_VERSION]) as client:
+        with pytest.raises(ProtocolViolationError, match="repeated the cursor"):
+            await client.list_tools()
+
+
+def test_configuration_is_checked() -> None:
+    with pytest.raises(ValueError, match="state_secret"):
+        Server("s", state_secret=b"")
+    with pytest.raises(ValueError, match="state_ttl"):
+        Server("s", state_ttl=0)
+    transport = MemoryTransport(Server("s"))
+    with pytest.raises(ValueError, match="elicitation_modes"):
+        Client(transport, elicitation_modes=())
+    with pytest.raises(ValueError, match="timeout"):
+        Client(transport, timeout=0)
+    with pytest.raises(ValueError, match="max_input_rounds"):
+        Client(transport, max_input_rounds=-1)
+
+
+def test_uncallable_handlers_are_rejected() -> None:
+    server = Server("s")
+
+    def two_contexts(a: Context, b: Context) -> str:
+        return ""
+
+    def positional(a: int, /) -> str:
+        return ""
+
+    with pytest.raises(TypeError, match="one Context"):
+        server.add_tool(two_contexts)
+    with pytest.raises(TypeError, match="keyword parameter"):
+        server.add_tool(positional, input_schema={"type": "object"})
+
+
+def test_explicit_empty_description_is_kept() -> None:
+    def documented() -> str:
+        """From the docstring."""
+        return ""
+
+    assert Server("s").add_tool(documented, description="").description == ""

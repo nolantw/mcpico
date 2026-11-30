@@ -98,7 +98,8 @@ class _Endpoint:
         if scope := " ".join(scopes):
             parts.append(f'scope="{scope}"')
         if error is not None:
-            parts.append(f'error_description="{description}"')
+            escaped = description.replace("\\", "\\\\").replace('"', '\\"')
+            parts.append(f'error_description="{escaped}"')
         return Response(
             description,
             status_code=status,

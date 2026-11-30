@@ -72,11 +72,9 @@ async def serve_stdio(
             response = jsonrpc.Response(request.id, error=exc)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception:
             logger.exception("error handling %s", request.method)
-            response = jsonrpc.Response(
-                request.id, error=MCPError(-32603, f"Internal error: {exc}")
-            )
+            response = jsonrpc.Response(request.id, error=MCPError(-32603, "Internal error"))
         finally:
             tasks.pop(request.id, None)
         write(response)
@@ -210,6 +208,8 @@ class StdioTransport:
                     logger.warning("ignoring invalid message from server: %r", line[:200])
                     continue
                 self._route(message)
+        except ValueError:  # the stream limit was exceeded
+            logger.error("server sent a message longer than %d bytes; disconnecting", MAX_LINE)
         finally:
             for queue in self._streams.values():
                 queue.put_nowait(None)
@@ -265,6 +265,8 @@ class StdioTransport:
     async def send(
         self, request: jsonrpc.Request, headers: Mapping[str, str]
     ) -> AsyncGenerator[AsyncIterator[Incoming]]:
+        if self._reader is not None and self._reader.done():
+            raise ConnectionClosedError("the server closed the connection")
         if request.id in self._streams:
             raise ValueError(f"request id {request.id!r} is already in flight")
         queue: asyncio.Queue[Incoming | None] = asyncio.Queue()

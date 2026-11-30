@@ -45,6 +45,10 @@ def request_digest(method: str, params: JSONObject) -> str:
 
 class StateSigner:
     def __init__(self, secret: bytes | None = None, ttl: float = 600.0) -> None:
+        if secret is not None and not secret:
+            raise ValueError("state_secret must not be empty")
+        if ttl <= 0:
+            raise ValueError("state_ttl must be positive")
         self._secret = secret if secret is not None else secrets.token_bytes(32)
         self._ttl = ttl
 

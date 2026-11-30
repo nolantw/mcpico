@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx2
+import msgspec
 import pytest
 from joserfc import jwt
 from joserfc.jwk import ECKey, KeySet
@@ -22,7 +23,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 
 from mcpico import Client, Context, Server
-from mcpico.auth import InsufficientScopeError, ProtectedResource
+from mcpico.auth import AccessToken, InsufficientScopeError, ProtectedResource
 from mcpico.auth.client import (
     AuthorizationError,
     ClientCredentials,
@@ -179,7 +180,7 @@ def make_server() -> Server:
     def admin(ctx: Context) -> str:
         assert ctx.access_token is not None
         if "admin" not in ctx.access_token.scopes:
-            raise InsufficientScopeError(["read", "admin"])
+            raise InsufficientScopeError(["read", "admin"], 'needs "admin"')
         return "ok"
 
     return server
@@ -357,3 +358,67 @@ def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+def test_principals_are_distinct() -> None:
+    tokens = [
+        AccessToken("t", subject="a|b", client_id=""),
+        AccessToken("t", subject="a", client_id="b|"),
+        AccessToken("t", subject="", client_id=""),
+        AccessToken("t"),
+    ]
+    assert len({t.principal for t in tokens}) == len(tokens)
+
+
+async def test_session_is_deleted_with_authorization() -> None:
+    deleted: list[str | None] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "DELETE":
+            deleted.append(request.headers.get("authorization"))
+            return httpx2.Response(204)
+        body: dict[str, Any] = msgspec.json.decode(request.content)
+        if body["method"] != "initialize":
+            return httpx2.Response(202)
+        result: dict[str, Any] = {"protocolVersion": "2025-11-25", "capabilities": {}}
+        answer = {"jsonrpc": "2.0", "id": body["id"], "result": result}
+        return httpx2.Response(200, json=answer, headers={"Mcp-Session-Id": "s"})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
+        auth = httpx2.BasicAuth("user", "pass")
+        transport = HttpTransport(RESOURCE, auth=auth, client=http)
+        async with Client(transport, protocol_versions=["2025-11-25"]) as client:
+            await client.discover()
+    assert deleted == ["Basic " + base64.b64encode(b"user:pass").decode()]
+
+
+@pytest.mark.parametrize("body", [{"access_token": None}, {"access_token": ""}, []])
+async def test_malformed_token_response_is_an_error(body: object) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        match request.url.path:
+            case "/mcp":
+                return httpx2.Response(401, headers={"WWW-Authenticate": "Bearer"})
+            case "/as/token":
+                return httpx2.Response(200, json=body)
+            case "/.well-known/oauth-authorization-server/as":
+                metadata = {"issuer": ISSUER, "token_endpoint": f"{ISSUER}/token"}
+                return httpx2.Response(200, json=metadata)
+            case _:
+                prm = {"resource": RESOURCE, "authorization_servers": [ISSUER]}
+                return httpx2.Response(200, json=prm)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
+        oauth = OAuth(credentials={ISSUER: ClientCredentials("svc", "secret")}, client=http)
+        with pytest.raises(AuthorizationError, match="no access token"):
+            await http.post(RESOURCE, auth=oauth)
+
+
+async def test_challenge_quotes_the_description() -> None:
+    params = BODY["params"] | {"name": "admin"}
+    headers = HEADERS | {"Mcp-Method": "tools/call", "Mcp-Name": "admin"}
+    headers["Authorization"] = f"Bearer {token(scope='read')}"
+    body = BODY | {"method": "tools/call", "params": params}
+    async with http_client(world(AuthorizationServer())) as http:
+        response = await http.post(RESOURCE, json=body, headers=headers)
+    challenge = parse_challenge(response.headers["www-authenticate"])
+    assert challenge["error_description"] == 'needs "admin"'

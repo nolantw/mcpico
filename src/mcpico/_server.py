@@ -316,7 +316,7 @@ class Server:
         tool = Tool(
             name=name,
             title=title,
-            description=description or description_of(fn),
+            description=description if description is not None else description_of(fn),
             input_schema=schema,
             output_schema=output_schema,
             annotations=annotations,
@@ -390,7 +390,8 @@ class Server:
     ) -> Resource | ResourceTemplate:
         """Register a resource or template, replacing any at ``uri``. See :meth:`resource`."""
         name = _name_of(fn, name)
-        description = description or description_of(fn)
+        if description is None:
+            description = description_of(fn)
         signature = inspect_function(fn, name=name)
         template = UriTemplate(uri)
         params = {p.name for p in signature.params}
@@ -496,7 +497,7 @@ class Server:
         prompt = Prompt(
             name=name,
             title=title,
-            description=description or description_of(fn),
+            description=description if description is not None else description_of(fn),
             arguments=arguments or None,
             icons=icons,
             meta=meta,
@@ -733,10 +734,10 @@ class Server:
         start = 0
         if cursor is not None:
             try:
-                start = int(base64.urlsafe_b64decode(str(cursor)).decode())
+                start = int(base64.urlsafe_b64decode(cursor).decode())
                 if start < 0:
                     raise ValueError
-            except ValueError:  # includes binascii.Error and UnicodeDecodeError
+            except (TypeError, ValueError):  # includes binascii.Error and UnicodeDecodeError
                 raise MCPError(INVALID_PARAMS, "Invalid params: invalid cursor") from None
         if self.page_size is None:
             return (items if start == 0 else items[start:]), None
@@ -766,9 +767,7 @@ class Server:
         entry = self._tools.get(name) if isinstance(name, str) else None
         if entry is None:
             raise MCPError(INVALID_PARAMS, f"Unknown tool: {name}")
-        arguments = jsonrpc.as_object(params.get("arguments") or {})
-        if arguments is None:
-            raise MCPError(INVALID_PARAMS, "Invalid params: 'arguments' must be an object")
+        arguments = _object(params, "arguments")
         try:
             if entry.validator is not None:
                 if errors := entry.validator.errors(arguments):
@@ -846,9 +845,7 @@ class Server:
         entry = self._prompts.get(name) if isinstance(name, str) else None
         if entry is None:
             raise MCPError(INVALID_PARAMS, f"Unknown prompt: {name}")
-        arguments = jsonrpc.as_object(params.get("arguments") or {})
-        if arguments is None:
-            raise MCPError(INVALID_PARAMS, "Invalid params: 'arguments' must be an object")
+        arguments = _object(params, "arguments")
         value = await entry.signature.call(entry.signature.convert(arguments, strict=False), ctx)
         if isinstance(value, GetPromptResult | InputRequiredResult):
             return value
@@ -865,11 +862,14 @@ class Server:
         assert self._completion is not None
         ref = msgspec.convert(params.get("ref"), PromptReference | ResourceTemplateReference)
         argument = jsonrpc.as_object(params.get("argument"))
-        if argument is None or not isinstance(name := argument.get("name"), str):
+        if (
+            argument is None
+            or not isinstance(name := argument.get("name"), str)
+            or not isinstance(partial := argument.get("value"), str)
+        ):
             raise MCPError(INVALID_PARAMS, "Invalid params: 'argument' needs 'name' and 'value'")
-        context = jsonrpc.as_object(params.get("context") or {}) or {}
-        other = msgspec.convert(context.get("arguments") or {}, dict[str, str])
-        value = self._completion(ref, name, str(argument.get("value", "")), other)
+        other = msgspec.convert(_object(_object(params, "context"), "arguments"), dict[str, str])
+        value = self._completion(ref, name, partial, other)
         if not isinstance(value, (list, Completion)):
             value = await value
         if isinstance(value, list):
@@ -883,7 +883,7 @@ class Server:
     async def _listen(self, request: jsonrpc.Request, send: SendNotification) -> jsonrpc.Response:
         try:
             requested = msgspec.convert(
-                request.params.get("notifications") or {}, SubscriptionFilter
+                _object(request.params, "notifications"), SubscriptionFilter
             )
         except msgspec.ValidationError as exc:
             return jsonrpc.Response(request.id, error=_bad_params(exc))
@@ -957,6 +957,15 @@ class Server:
             await serve_async(self, **arguments)
         else:
             raise ValueError(f"transport must be 'stdio' or 'http', not {transport!r}")
+
+
+def _object(params: JSONObject, key: str) -> JSONObject:
+    """The optional object at ``key``, empty when absent."""
+    value = params.get(key)
+    obj = jsonrpc.as_object({} if value is None else value)
+    if obj is None:
+        raise MCPError(INVALID_PARAMS, f"Invalid params: {key!r} must be an object")
+    return obj
 
 
 def _name_of(fn: Callable[..., Any], name: str | None) -> str:

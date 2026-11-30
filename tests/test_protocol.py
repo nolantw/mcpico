@@ -84,6 +84,7 @@ def test_header_params_collects_nested_properties() -> None:
     [
         {"properties": {"a": {"type": "array", "x-mcp-header": "A"}}},
         {"properties": {"a": {"type": "string", "x-mcp-header": "bad name"}}},
+        {"properties": {"a": {"type": "string", "x-mcp-header": "newline\n"}}},
         {
             "properties": {
                 "a": {"type": "string", "x-mcp-header": "Same"},
@@ -252,3 +253,9 @@ def test_uri_template_escapes_literals() -> None:
     assert template.match("a.b://1") == {"x": "1"}
     assert template.match("aXb://1") is None
     assert not UriTemplate("file:///x").is_template
+
+
+@pytest.mark.parametrize("template", ["x://{1a}", "x://a}b/{c}", "x://{a}/{a}", "x://{a"])
+def test_uri_template_rejects_malformed(template: str) -> None:
+    with pytest.raises(ValueError, match="URI template"):
+        UriTemplate(template)

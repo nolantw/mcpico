@@ -84,10 +84,15 @@ def inspect_function(fn: Callable[..., Any], *, name: str, typed: bool = True) -
     for param in sig.parameters.values():
         annotation = hints.get(param.name, Any)
         if _is_context(annotation):
+            if context_param is not None or param.kind not in (
+                param.KEYWORD_ONLY,
+                param.POSITIONAL_OR_KEYWORD,
+            ):
+                raise TypeError(f"{name}: declare one Context, as a keyword parameter")
             context_param = param.name
             continue
         if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD, param.POSITIONAL_ONLY):
-            if typed:
+            if typed or (param.kind is param.POSITIONAL_ONLY and param.default is param.empty):
                 raise TypeError(f"{name}: parameter {param.name!r} must be a keyword parameter")
             continue
         params.append(param)

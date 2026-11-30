@@ -48,7 +48,7 @@ class AccessToken:
     @property
     def principal(self) -> str:
         """A stable identifier for whoever the token was issued to."""
-        return f"{self.subject or ''}|{self.client_id or ''}"
+        return msgspec.json.encode([self.subject, self.client_id]).decode()
 
 
 class TokenVerifier(Protocol):

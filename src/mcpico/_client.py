@@ -131,6 +131,12 @@ class Client:
         self.max_input_rounds = max_input_rounds
         self._elicitation = elicitation
         modes = set(elicitation_modes)
+        if not modes or not modes <= {"form", "url"}:
+            raise ValueError("elicitation_modes must be a non-empty subset of ('form', 'url')")
+        if timeout is not None and timeout <= 0:
+            raise ValueError("timeout must be positive")
+        if max_input_rounds < 0:
+            raise ValueError("max_input_rounds must be >= 0")
         self.capabilities = ClientCapabilities(
             elicitation=ElicitationCapability(
                 form={} if "form" in modes else None, url={} if "url" in modes else None
@@ -335,6 +341,7 @@ class Client:
         except asyncio.CancelledError:
             raise
         except Exception:  # an older server may answer with anything: fall back
+            logger.debug("server/discover failed; trying initialize", exc_info=True)
             return "session"
         return "stateless"
 
@@ -574,8 +581,10 @@ class Client:
             )
             yield page
             cursor = page.next_cursor
-            if cursor is None or cursor in seen:
+            if cursor is None:
                 return
+            if cursor in seen:
+                raise ProtocolViolationError(f"{method} repeated the cursor {cursor!r}")
             seen.add(cursor)
 
 

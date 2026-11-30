@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from mcpico import Client, StdioTransport
-from mcpico.errors import RequestTimeoutError
+from mcpico.errors import ConnectionClosedError, RequestTimeoutError
 from mcpico.types import LATEST_PROTOCOL_VERSION, ElicitRequest, ElicitResult, TextContent
 
 SERVER = Path(__file__).with_name("stdio_server.py")
@@ -89,3 +89,12 @@ async def test_both_protocol_revisions(
     assert block.text == f"Ada via {expected}"
     assert counted.structured_content == 3
     assert seen == [1, 2, 3]
+
+
+async def test_requests_fail_at_once_after_the_server_closes_its_output() -> None:
+    # The process stays alive and keeps reading, so only its output reveals the end.
+    t = transport("-c", "import os, sys; os.close(1); sys.stdin.read()")
+    async with Client(t, protocol_versions=[LATEST_PROTOCOL_VERSION], timeout=10) as client:
+        for _ in range(2):
+            with pytest.raises(ConnectionClosedError):
+                await client.list_tools()
