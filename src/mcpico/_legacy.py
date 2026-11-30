@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 import msgspec
 
-from . import _jsonrpc as jsonrpc
+from . import jsonrpc
 from ._server import (
     META_CLIENT_CAPABILITIES,
     META_CLIENT_INFO,

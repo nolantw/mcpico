@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from ._jsonrpc import as_object
+from .jsonrpc import as_object
 
 type JSONObject = dict[str, Any]
 type HeaderType = Literal["string", "integer", "boolean"]

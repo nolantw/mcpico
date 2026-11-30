@@ -9,7 +9,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from mcpico import _jsonrpc as jsonrpc
+from mcpico import jsonrpc
 from mcpico._headers import HeaderParam, decode_value, encode_value, header_params, matches
 from mcpico._schema import MAX_SCHEMA_DEPTH, SchemaError, Validator
 from mcpico._state import StateSigner

@@ -11,7 +11,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from contextlib import asynccontextmanager
 from typing import IO, TYPE_CHECKING, Any
 
-from . import _jsonrpc as jsonrpc
+from . import jsonrpc
 from ._legacy import LegacySession, is_legacy, legacy_versions
 from ._transport import RequestHandler
 from .errors import ConnectionClosedError, MCPError

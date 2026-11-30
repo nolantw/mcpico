@@ -6,13 +6,14 @@ import asyncio
 import base64
 import contextlib
 import logging
+import os
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, Literal, overload
+from typing import Any, Literal, TypedDict, TypeGuard, Unpack, overload
 
 import msgspec
 
-from . import _jsonrpc as jsonrpc
+from . import jsonrpc
 from ._context import INPUT_METHODS, Context, InputRequired, SendNotification
 from ._functions import (
     Signature,
@@ -26,7 +27,7 @@ from ._headers import HeaderParam, header_params
 from ._schema import SchemaError, Validator
 from ._state import StateSigner
 from ._uri_template import UriTemplate
-from .auth import AccessToken, InsufficientScopeError
+from .auth import AccessToken, InsufficientScopeError, ProtectedResource
 from .errors import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -74,7 +75,7 @@ from .types import (
     ToolsCapability,
 )
 
-__all__ = ["Server"]
+__all__ = ["CompletionHandler", "HttpOptions", "Server"]
 
 logger = logging.getLogger("mcpico")
 
@@ -84,6 +85,21 @@ type CompletionHandler = Callable[
     [PromptReference | ResourceTemplateReference, str, str, dict[str, str]],
     Awaitable[list[str] | Completion] | list[str] | Completion,
 ]
+
+
+class HttpOptions(TypedDict, total=False):
+    """The options of :func:`mcpico.http.serve_async`, as taken by :meth:`Server.run`."""
+
+    host: str
+    port: int
+    path: str
+    allowed_origins: Iterable[str]
+    auth: ProtectedResource | None
+    ping: float
+    ssl_cert: str | os.PathLike[str] | None
+    ssl_key: str | os.PathLike[str] | None
+    ready: asyncio.Event | None
+
 
 META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo"
@@ -285,7 +301,7 @@ class Server:
         input_schema: JSONObject | None = None,
         output_schema: JSONObject | None = None,
     ) -> Tool:
-        """Register a tool. See :meth:`tool`."""
+        """Register a tool, replacing any of the same name. See :meth:`tool`."""
         name = _name_of(fn, name)
         signature = inspect_function(fn, name=name, typed=input_schema is None)
         validator = Validator(input_schema) if input_schema is not None else None
@@ -372,7 +388,7 @@ class Server:
         icons: list[Icon] | None = None,
         meta: JSONObject | None = None,
     ) -> Resource | ResourceTemplate:
-        """Register a resource or resource template. See :meth:`resource`."""
+        """Register a resource or template, replacing any at ``uri``. See :meth:`resource`."""
         name = _name_of(fn, name)
         description = description or description_of(fn)
         signature = inspect_function(fn, name=name)
@@ -470,7 +486,7 @@ class Server:
         icons: list[Icon] | None = None,
         meta: JSONObject | None = None,
     ) -> Prompt:
-        """Register a prompt. See :meth:`prompt`."""
+        """Register a prompt, replacing any of the same name. See :meth:`prompt`."""
         name = _name_of(fn, name)
         signature = inspect_function(fn, name=name)
         arguments = [
@@ -504,6 +520,7 @@ class Server:
         return fn
 
     def get_tool(self, name: str) -> Tool | None:
+        """The registered tool called ``name``, or ``None``."""
         entry = self._tools.get(name)
         return entry.tool if entry else None
 
@@ -515,12 +532,15 @@ class Server:
     # --- Change notifications -----------------------------------------------------------
 
     def notify_tools_changed(self) -> None:
+        """Tell subscribed clients that the list of tools changed."""
         self._emit("notifications/tools/list_changed", {}, lambda f: bool(f.tools_list_changed))
 
     def notify_prompts_changed(self) -> None:
+        """Tell subscribed clients that the list of prompts changed."""
         self._emit("notifications/prompts/list_changed", {}, lambda f: bool(f.prompts_list_changed))
 
     def notify_resources_changed(self) -> None:
+        """Tell subscribed clients that the list of resources changed."""
         self._emit(
             "notifications/resources/list_changed", {}, lambda f: bool(f.resources_list_changed)
         )
@@ -549,6 +569,7 @@ class Server:
 
     @property
     def capabilities(self) -> ServerCapabilities:
+        """What the server offers, given what is registered."""
         has_resources = bool(self._resources or self._templates)
         return ServerCapabilities(
             tools=ToolsCapability(list_changed=True) if self._tools else None,
@@ -596,10 +617,8 @@ class Server:
 
         Errors returned here map to HTTP ``400`` (``404`` for unknown methods).
         """
-        meta = request.params.get("_meta")
-        if request.method == "initialize" and not (
-            isinstance(meta, dict) and META_PROTOCOL_VERSION in meta
-        ):
+        meta = jsonrpc.as_object(request.params.get("_meta"))
+        if request.method == "initialize" and (meta is None or META_PROTOCOL_VERSION not in meta):
             # A legacy handshake: name the versions so the client can switch.
             requested = request.params.get("protocolVersion")
             return UnsupportedVersionError(
@@ -607,9 +626,9 @@ class Server:
                 + ", ".join(self.protocol_versions),
                 {"supported": list(self.protocol_versions), "requested": str(requested)},
             )
-        if not isinstance(meta, dict):
+        if meta is None:
             return MCPError(INVALID_PARAMS, "Invalid params: missing '_meta'")
-        version = meta.get(META_PROTOCOL_VERSION)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        version = meta.get(META_PROTOCOL_VERSION)
         if not isinstance(version, str):
             return MCPError(
                 INVALID_PARAMS, f"Invalid params: missing '_meta.{META_PROTOCOL_VERSION}'"
@@ -621,7 +640,7 @@ class Server:
                 "Unsupported protocol version",
                 {"supported": list(supported), "requested": version},
             )
-        if not isinstance(meta.get(META_CLIENT_CAPABILITIES), dict):  # pyright: ignore[reportUnknownMemberType]
+        if jsonrpc.as_object(meta.get(META_CLIENT_CAPABILITIES)) is None:
             return MCPError(
                 INVALID_PARAMS, f"Invalid params: missing '_meta.{META_CLIENT_CAPABILITIES}'"
             )
@@ -833,7 +852,7 @@ class Server:
         value = await entry.signature.call(entry.signature.convert(arguments, strict=False), ctx)
         if isinstance(value, GetPromptResult | InputRequiredResult):
             return value
-        items: list[Any] = value if isinstance(value, list) else [value]  # pyright: ignore[reportUnknownVariableType]
+        items = _items(value)
         messages = [
             m
             if isinstance(m, PromptMessage)
@@ -899,27 +918,45 @@ class Server:
 
     # --- Running ------------------------------------------------------------------------
 
-    def run(self, transport: Literal["stdio", "http"] = "stdio", **options: Any) -> None:
+    @overload
+    def run(self, transport: Literal["stdio"] = "stdio") -> None: ...
+    @overload
+    def run(self, transport: Literal["http"], **options: Unpack[HttpOptions]) -> None: ...
+    def run(
+        self, transport: Literal["stdio", "http"] = "stdio", **options: Unpack[HttpOptions]
+    ) -> None:
         """Serve until interrupted, over stdio or Streamable HTTP.
 
         HTTP options (``host``, ``port``, ``auth``, ...) are those of
         :func:`mcpico.http.serve_async`.
         """
         with contextlib.suppress(KeyboardInterrupt):
-            asyncio.run(self.serve(transport, **options))
+            asyncio.run(self._serve(transport, options))
 
-    async def serve(self, transport: Literal["stdio", "http"] = "stdio", **options: Any) -> None:
+    @overload
+    async def serve(self, transport: Literal["stdio"] = "stdio") -> None: ...
+    @overload
+    async def serve(self, transport: Literal["http"], **options: Unpack[HttpOptions]) -> None: ...
+    async def serve(
+        self, transport: Literal["stdio", "http"] = "stdio", **options: Unpack[HttpOptions]
+    ) -> None:
         """Serve until cancelled, over stdio or Streamable HTTP. See :meth:`run`."""
+        await self._serve(transport, options)
+
+    async def _serve(self, transport: str, options: HttpOptions) -> None:
         if transport == "stdio":
             if options:
                 raise TypeError(f"unexpected options for stdio: {sorted(options)}")
             from .stdio import serve_stdio
 
             await serve_stdio(self)
-        else:
+        elif transport == "http":
             from .http import serve_async
 
-            await serve_async(self, **options)
+            arguments: dict[str, Any] = {**options}
+            await serve_async(self, **arguments)
+        else:
+            raise ValueError(f"transport must be 'stdio' or 'http', not {transport!r}")
 
 
 def _name_of(fn: Callable[..., Any], name: str | None) -> str:
@@ -934,7 +971,12 @@ def _name_of(fn: Callable[..., Any], name: str | None) -> str:
     return name
 
 
-def _is_content(value: object) -> bool:
+def _items(value: object) -> list[object]:
+    items = jsonrpc.as_list(value)
+    return [value] if items is None else items
+
+
+def _is_content(value: object) -> TypeGuard[ContentBlock]:
     return isinstance(
         value, TextContent | ImageContent | AudioContent | ResourceLink | EmbeddedResource
     )
@@ -943,7 +985,7 @@ def _is_content(value: object) -> bool:
 def _content(value: Any) -> list[ContentBlock]:
     if value is None:
         return []
-    items: list[Any] = value if isinstance(value, list) else [value]  # pyright: ignore[reportUnknownVariableType]
+    items = _items(value)
     out: list[ContentBlock] = []
     for item in items:
         if isinstance(item, str):
@@ -960,7 +1002,7 @@ def _tool_error(message: str) -> CallToolResult:
 
 
 def _resource_contents(uri: str, mime_type: str | None, value: Any) -> list[ResourceContents]:
-    items: list[Any] = value if isinstance(value, list) else [value]  # pyright: ignore[reportUnknownVariableType]
+    items = _items(value)
     out: list[ResourceContents] = []
     for item in items:
         if isinstance(item, ResourceContents):

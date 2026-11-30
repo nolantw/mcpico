@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 
 import httpx2
 
-from .. import _jsonrpc as jsonrpc
+from .. import jsonrpc
 from .._transport import RequestHandler
 from ..errors import ConnectionClosedError, MCPError
 

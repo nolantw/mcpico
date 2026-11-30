@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, override
+from typing import TYPE_CHECKING, Any, cast, override
 
 if TYPE_CHECKING:
     from .types import CallToolResult
@@ -57,22 +57,18 @@ class MCPError(Exception):
             error["data"] = self.data
         return error
 
-    @classmethod
-    def from_dict(cls, error: dict[str, Any]) -> MCPError:
+    @staticmethod
+    def from_dict(error: dict[str, Any]) -> MCPError:
         code = error.get("code")
         message = error.get("message")
         if not isinstance(code, int) or not isinstance(message, str):
             return ProtocolViolationError(f"malformed JSON-RPC error object: {error!r}")
         data = error.get("data")
         if code == UNSUPPORTED_PROTOCOL_VERSION and isinstance(data, dict):
-            return UnsupportedVersionError(message, data)  # pyright: ignore[reportUnknownArgumentType]
+            return UnsupportedVersionError(message, cast(dict[str, Any], data))
         if code == MISSING_REQUIRED_CLIENT_CAPABILITY:
             return MissingCapabilityError(message, data)
-        return cls(code, message, data)
-
-    @classmethod
-    def invalid_params(cls, message: str, data: Any = None) -> MCPError:
-        return cls(INVALID_PARAMS, message, data)
+        return MCPError(code, message, data)
 
 
 class UnsupportedVersionError(MCPError):
@@ -80,9 +76,11 @@ class UnsupportedVersionError(MCPError):
 
     def __init__(self, message: str, data: dict[str, Any]) -> None:
         super().__init__(UNSUPPORTED_PROTOCOL_VERSION, message, data)
-        supported = data.get("supported", [])
-        self.supported: list[str] = [v for v in supported if isinstance(v, str)]
-        self.requested: str | None = data.get("requested")
+        supported: object = data.get("supported")
+        versions = cast(list[object], supported) if isinstance(supported, list) else []
+        self.supported: list[str] = [v for v in versions if isinstance(v, str)]
+        requested: object = data.get("requested")
+        self.requested: str | None = requested if isinstance(requested, str) else None
 
 
 class MissingCapabilityError(MCPError):

@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from . import _jsonrpc as jsonrpc
+from . import jsonrpc
 
 if TYPE_CHECKING:
     from ._server import Server
@@ -30,13 +30,19 @@ class Transport(Protocol):
     #: Whether request fields are mirrored into HTTP headers (Streamable HTTP).
     uses_http_headers: bool
 
-    async def start(self) -> None: ...
+    async def start(self) -> None:
+        """Connect. Called once, before any request."""
+        ...
 
-    async def close(self) -> None: ...
+    async def close(self) -> None:
+        """Disconnect and release resources."""
+        ...
 
     def send(
         self, request: jsonrpc.Request, headers: Mapping[str, str]
-    ) -> AbstractAsyncContextManager[AsyncIterator[Incoming]]: ...
+    ) -> AbstractAsyncContextManager[AsyncIterator[Incoming]]:
+        """Send one request, with HTTP ``headers`` if the transport uses them."""
+        ...
 
 
 @runtime_checkable

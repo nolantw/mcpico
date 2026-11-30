@@ -228,8 +228,8 @@ note = await client.read_resource("notes://todo")
 print(note.text)  # or note.data for binary contents
 ```
 
-Structured content is checked against the tool's output schema, and `list_*` methods follow
-pagination.
+Once `list_tools` has been called, structured content is checked against the tool's output schema.
+The `list_*` methods follow pagination.
 
 ### Questions, progress and timeouts
 
@@ -262,7 +262,8 @@ The client speaks 2026-07-28 first. When a server does not understand it, the cl
 to a 2025-11-25 `initialize` session, with the same API.
 
 - `Client(..., protocol_versions=[...])` restricts the versions it may use.
-- A custom transport implements `SessionTransport` to support the fallback.
+- A custom transport exchanges `mcpico.jsonrpc` messages, and implements `SessionTransport` to
+  support the fallback.
 
 ## Authorization
 

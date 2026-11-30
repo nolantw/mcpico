@@ -13,6 +13,7 @@ from typing import Any, TypeAliasType
 import msgspec
 
 from ._context import Context
+from .jsonrpc import as_list, as_object
 from .types import (
     AudioContent,
     CallToolResult,
@@ -122,13 +123,13 @@ def _refs(node: Any) -> list[str]:
     stack = [node]
     while stack:
         item = stack.pop()
-        if isinstance(item, dict):
-            ref = item.get("$ref")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        if (obj := as_object(item)) is not None:
+            ref = obj.get("$ref")
             if isinstance(ref, str):
                 found.append(ref)
-            stack.extend(item.values())  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
-        elif isinstance(item, list):
-            stack.extend(item)  # pyright: ignore[reportUnknownArgumentType]
+            stack.extend(obj.values())
+        elif (items := as_list(item)) is not None:
+            stack.extend(items)
     return found
 
 

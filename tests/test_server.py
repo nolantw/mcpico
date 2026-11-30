@@ -12,8 +12,7 @@ import httpx2
 import msgspec
 import pytest
 
-from mcpico import Client, Context, MCPError, MemoryTransport, Server
-from mcpico import _jsonrpc as jsonrpc
+from mcpico import Client, Context, MCPError, MemoryTransport, Server, jsonrpc
 from mcpico.errors import (
     INVALID_PARAMS,
     METHOD_NOT_FOUND,
@@ -427,3 +426,21 @@ def test_registration_needs_a_name() -> None:
     with pytest.raises(ValueError, match="must not be empty"):
         server.add_tool(greet, name="")
     assert server.add_tool(functools.partial(greet, "x"), name="hi").name == "hi"
+
+
+def test_run_rejects_unknown_transports_and_stdio_options() -> None:
+    server = Server("run")
+    run: Any = server.run  # what an unchecked caller can pass
+    with pytest.raises(ValueError, match="transport must be"):
+        run("sse")
+    with pytest.raises(TypeError, match="unexpected options"):
+        run(port=8000)
+
+
+def test_version_error_ignores_malformed_data() -> None:
+    error = MCPError.from_dict(
+        {"code": -32022, "message": "no", "data": {"supported": None, "requested": 1}}
+    )
+    assert isinstance(error, UnsupportedVersionError)
+    assert error.supported == []
+    assert error.requested is None

@@ -12,7 +12,7 @@ from typing import Any, Literal, Self
 
 import msgspec
 
-from . import _jsonrpc as jsonrpc
+from . import jsonrpc
 from ._headers import encode_value, header_params
 from ._schema import SchemaError, Validator
 from ._transport import SessionTransport, Transport
@@ -58,7 +58,7 @@ from .types import (
     Tool,
 )
 
-__all__ = ["Client", "Subscription"]
+__all__ = ["Client", "ElicitationHandler", "ProgressHandler", "Subscription"]
 
 logger = logging.getLogger("mcpico.client")
 
@@ -391,7 +391,7 @@ class Client:
     # --- Server discovery ---------------------------------------------------------------
 
     async def discover(self) -> DiscoverResult:
-        """Fetch the server's supported versions, capabilities and identity."""
+        """Fetch the server's supported versions, capabilities and instructions."""
         await self._negotiate()
         if self._era == "session":
             result = self._initialized
@@ -457,6 +457,7 @@ class Client:
         return [t async for page in pages for t in page.resource_templates]
 
     async def read_resource(self, uri: str, *, timeout: float | None = None) -> ReadResourceResult:
+        """Read the resource at ``uri``."""
         return _convert(
             await self.request("resources/read", {"uri": uri}, timeout=timeout), ReadResourceResult
         )
@@ -476,6 +477,7 @@ class Client:
         *,
         timeout: float | None = None,
     ) -> GetPromptResult:
+        """Render a prompt with the given arguments."""
         params: JSONObject = {"name": name, "arguments": arguments or {}}
         return _convert(await self.request("prompts/get", params, timeout=timeout), GetPromptResult)
 

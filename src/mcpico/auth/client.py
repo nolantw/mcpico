@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 import httpx2
 from authlib.common.security import generate_token
 
+from ..jsonrpc import as_object
 from . import strings
 
 __all__ = [
@@ -289,8 +290,7 @@ class OAuth(httpx2.Auth):
             response = await client.get(url, headers={"Accept": "application/json"})
             if response.status_code != 200:
                 return None
-            data = response.json()
-            return data if isinstance(data, dict) else None  # pyright: ignore[reportUnknownVariableType]
+            return as_object(response.json())
         except (httpx2.HTTPError, ValueError):
             return None
         finally:
@@ -501,20 +501,26 @@ class OAuth(httpx2.Auth):
         http = self._http or httpx2.AsyncClient(timeout=30.0)
         try:
             response = await http.post(endpoint, data=data, auth=auth or httpx2.USE_CLIENT_DEFAULT)
-            body = response.json()
+            body: object = response.json()
         except (httpx2.HTTPError, ValueError) as exc:
             raise AuthorizationError(f"token request failed: {exc}") from None
         finally:
             if self._http is None:
                 await http.aclose()
-        if response.status_code != 200 or not isinstance(body, dict) or "access_token" not in body:
-            raise AuthorizationError(f"token request failed: {response.status_code} {body!r}")
-        token: dict[str, Any] = body  # pyright: ignore[reportUnknownVariableType]
+        token = as_object(body) or {}
+        access_token = token.get("access_token")
+        if response.status_code != 200 or not isinstance(access_token, str) or not access_token:
+            # Only the error fields: a malformed success response may hold credentials.
+            detail = f"{token.get('error', '')} {token.get('error_description', '')}".strip()
+            raise AuthorizationError(
+                f"token request failed: {response.status_code} {detail or 'no access token'}"
+            )
+        refresh_token = token.get("refresh_token")
         expires_in = token.get("expires_in")
         granted = token.get("scope")
         return Tokens(
-            access_token=str(token["access_token"]),
-            refresh_token=token.get("refresh_token"),
+            access_token=access_token,
+            refresh_token=refresh_token if isinstance(refresh_token, str) else None,
             expires_at=time.time() + float(expires_in)
             if isinstance(expires_in, int | float)
             else None,

@@ -19,7 +19,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from .. import _jsonrpc as jsonrpc
+from .. import jsonrpc
 from .._headers import decode_value, matches
 from .._legacy import is_legacy, legacy_versions
 from ..auth import AccessToken, InsufficientScopeError, ProtectedResource
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 type Outgoing = jsonrpc.Request | jsonrpc.Notification
 type Run = Callable[[Callable[[Outgoing], Awaitable[None]]], Awaitable[jsonrpc.Response]]
 
-__all__ = ["create_app", "serve", "serve_async"]
+__all__ = ["create_app", "serve_async"]
 
 logger = logging.getLogger("mcpico.http")
 
@@ -331,6 +331,7 @@ async def serve_async(
     path: str = "/mcp",
     allowed_origins: Iterable[str] = (),
     auth: ProtectedResource | None = None,
+    ping: float = 15.0,
     ssl_cert: str | os.PathLike[str] | None = None,
     ssl_key: str | os.PathLike[str] | None = None,
     ready: asyncio.Event | None = None,
@@ -351,7 +352,7 @@ async def serve_async(
     """
     from ._granian import run_asgi
 
-    app = create_app(server, path=path, allowed_origins=allowed_origins, auth=auth)
+    app = create_app(server, path=path, allowed_origins=allowed_origins, auth=auth, ping=ping)
     await run_asgi(
         app,
         host=host,
@@ -361,12 +362,3 @@ async def serve_async(
         ready=ready,
         before_stop=server.close,
     )
-
-
-def serve(server: Server, **options: Any) -> None:
-    """Serve ``server`` over Streamable HTTP until interrupted (Ctrl+C).
-
-    Takes the same keyword arguments as :func:`serve_async`.
-    """
-    with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(serve_async(server, **options))

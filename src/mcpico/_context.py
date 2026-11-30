@@ -10,6 +10,7 @@ import msgspec
 from ._schema import Validator
 from .auth import AccessToken
 from .errors import MissingCapabilityError
+from .jsonrpc import as_object
 from .types import ClientCapabilities, ElicitRequest, ElicitResult, Implementation, InputRequest
 
 type JSONObject = dict[str, Any]
@@ -179,9 +180,9 @@ def _form_schema(tp: type[Any]) -> JSONObject:
             prop = {**prop, **resolve(options[0])}
             if prop.get("default", ...) is None:
                 del prop["default"]
-        items = prop.get("items")
-        if prop.get("type") == "array" and isinstance(items, dict):
-            prop["items"] = resolve(items)  # pyright: ignore[reportUnknownArgumentType]
+        items = as_object(prop.get("items"))
+        if prop.get("type") == "array" and items is not None:
+            prop["items"] = resolve(items)
         if not _is_form_field(prop):
             raise TypeError(
                 f"cannot elicit {tp!r}: field {name!r} must be a string, number, boolean,"

@@ -16,7 +16,7 @@ from sse_starlette import EventSourceResponse
 from starlette.requests import Request
 from starlette.responses import Response
 
-from .. import _jsonrpc as jsonrpc
+from .. import jsonrpc
 from .._legacy import LegacySession
 from ..auth import AccessToken
 from ..errors import INVALID_REQUEST, MCPError

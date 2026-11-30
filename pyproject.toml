@@ -15,6 +15,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Typing :: Typed",
 ]
 dependencies = [
@@ -54,6 +55,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project.urls]
+Documentation = "https://nolantw.github.io/mcpico/"
 Repository = "https://github.com/nolantw/mcpico"
 
 [tool.hatch.build.targets.sdist]

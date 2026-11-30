@@ -6,6 +6,8 @@ from typing import Any
 
 import jsonschema_rs
 
+from .jsonrpc import as_list, as_object
+
 type JSONObject = dict[str, Any]
 
 # Bounds that keep a hostile schema from becoming a denial-of-service vector.
@@ -27,10 +29,10 @@ def _check_bounds(schema: object) -> None:
             raise SchemaError(f"schema nesting exceeds {MAX_SCHEMA_DEPTH} levels")
         if nodes > MAX_SCHEMA_NODES:
             raise SchemaError(f"schema has more than {MAX_SCHEMA_NODES} nodes")
-        if isinstance(node, dict):
-            stack.extend((v, depth + 1) for v in node.values())  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
-        elif isinstance(node, list):
-            stack.extend((v, depth + 1) for v in node)  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        if (obj := as_object(node)) is not None:
+            stack.extend((v, depth + 1) for v in obj.values())
+        elif (items := as_list(node)) is not None:
+            stack.extend((v, depth + 1) for v in items)
 
 
 class Validator:

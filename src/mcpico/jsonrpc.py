@@ -9,6 +9,16 @@ import msgspec
 
 from .errors import INVALID_REQUEST, PARSE_ERROR, MCPError
 
+__all__ = [
+    "Message",
+    "Notification",
+    "Request",
+    "RequestId",
+    "Response",
+    "decode",
+    "encode",
+]
+
 type RequestId = str | int
 type JSONObject = dict[str, Any]
 
@@ -43,6 +53,11 @@ _encoder = msgspec.json.Encoder()
 def as_object(value: object) -> JSONObject | None:
     """Narrow an untyped JSON value to an object, or ``None`` if it is not one."""
     return cast(JSONObject, value) if isinstance(value, dict) else None
+
+
+def as_list(value: object) -> list[object] | None:
+    """Narrow an untyped JSON value to an array, or ``None`` if it is not one."""
+    return cast(list[object], value) if isinstance(value, list) else None
 
 
 def is_request_id(value: object) -> TypeGuard[RequestId]:
@@ -82,30 +97,30 @@ def decode(data: bytes | str) -> Message:
 
 
 def from_object(obj: Any) -> Message:
-    if not isinstance(obj, dict) or obj.get("jsonrpc") != "2.0":  # pyright: ignore[reportUnknownMemberType]
+    msg = as_object(obj)
+    if msg is None or msg.get("jsonrpc") != "2.0":
         raise MCPError(INVALID_REQUEST, "Invalid Request: not a JSON-RPC 2.0 object")
-    msg: JSONObject = obj  # pyright: ignore[reportUnknownVariableType]
-    params = msg.get("params", {})
-    if not isinstance(params, dict):
+    params = as_object(msg.get("params", {}))
+    if params is None:
         raise MCPError(INVALID_REQUEST, "Invalid Request: 'params' must be an object")
     if "method" in msg:
         method = msg["method"]
         if not isinstance(method, str):
             raise MCPError(INVALID_REQUEST, "Invalid Request: 'method' must be a string")
         if "id" not in msg:
-            return Notification(method, params)  # pyright: ignore[reportUnknownArgumentType]
+            return Notification(method, params)
         if not is_request_id(msg["id"]):
             raise MCPError(INVALID_REQUEST, "Invalid Request: 'id' must be a string or integer")
-        return Request(msg["id"], method, params)  # pyright: ignore[reportUnknownArgumentType]
+        return Request(msg["id"], method, params)
     id = msg.get("id")
     if id is not None and not is_request_id(id):
         raise MCPError(INVALID_REQUEST, "Invalid Response: bad 'id'")
     if "error" in msg:
-        error = msg["error"]
-        if not isinstance(error, dict):
+        error = as_object(msg["error"])
+        if error is None:
             raise MCPError(INVALID_REQUEST, "Invalid Response: 'error' must be an object")
-        return Response(id, error=MCPError.from_dict(error))  # pyright: ignore[reportUnknownArgumentType]
-    result = msg.get("result")
-    if id is None or not isinstance(result, dict):
+        return Response(id, error=MCPError.from_dict(error))
+    result = as_object(msg.get("result"))
+    if id is None or result is None:
         raise MCPError(INVALID_REQUEST, "Invalid Response: needs 'id' and an object 'result'")
-    return Response(id, result=result)  # pyright: ignore[reportUnknownArgumentType]
+    return Response(id, result=result)

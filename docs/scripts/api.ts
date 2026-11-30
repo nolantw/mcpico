@@ -13,6 +13,7 @@ const PUBLIC = [
   "mcpico",
   "mcpico.types",
   "mcpico.errors",
+  "mcpico.jsonrpc",
   "mcpico.stdio",
   "mcpico.http",
   "mcpico.auth",
@@ -87,7 +88,7 @@ function build(path: string): ModuleInterface {
     attributes: [],
   };
   for (const name of exported(source)) {
-    const item = definitions.get(name);
+    const item = source.classes[name] ?? source.functions[name] ?? definitions.get(name);
     if (item && "functions" in item) mod.classes[name] = publish(item, `${path}.${name}`);
     else if (item) mod.functions[name] = publish(item, `${path}.${name}`);
     else {
