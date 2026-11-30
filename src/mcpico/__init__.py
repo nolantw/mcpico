@@ -1,4 +1,4 @@
-"""MCPico: a lightweight, fully typed Python SDK for the Model Context Protocol."""
+"""MCPico: a lightweight Python SDK for the Model Context Protocol."""
 
 from ._client import Client, Subscription
 from ._context import Context

@@ -15,7 +15,7 @@
 
 ---
 
-A small, fully typed Python SDK for the [Model Context Protocol](https://modelcontextprotocol.io):
+A small Python SDK for the [Model Context Protocol](https://modelcontextprotocol.io):
 client and server, over stdio and Streamable HTTP, with OAuth 2.1. It speaks protocol revision
 **2026-07-28**, and **2025-11-25** for older peers.
 
