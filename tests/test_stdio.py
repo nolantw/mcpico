@@ -91,9 +91,12 @@ async def test_both_protocol_revisions(
     assert seen == [1, 2, 3]
 
 
-async def test_requests_fail_at_once_after_the_server_closes_its_output() -> None:
-    # The process stays alive and keeps reading, so only its output reveals the end.
-    t = transport("-c", "import os, sys; os.close(1); sys.stdin.read()")
+async def test_requests_fail_at_once_after_an_oversized_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("mcpico.stdio.MAX_LINE", 1024)
+    # The process stays alive and keeps reading after its output can no longer be read.
+    t = transport("-c", "import sys; print('x' * 5000, flush=True); sys.stdin.read()")
     async with Client(t, protocol_versions=[LATEST_PROTOCOL_VERSION], timeout=10) as client:
         for _ in range(2):
             with pytest.raises(ConnectionClosedError):
