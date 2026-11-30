@@ -28,26 +28,19 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.13", "3.14", "3.15"]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.0
-        with:
-          python-version: ${{ matrix.python }}
-      - run: uv run --extra all pytest
-
-  # The oldest dependency versions the package declares support for.
-  test-lowest:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
-        with:
-          python-version: "3.13"
-      - run: uv run --isolated --extra all --resolution lowest-direct pytest
+      - run: uv run --isolated --python 3.13 --extra all pytest
+      - run: uv run --isolated --python 3.14 --extra all pytest
+        if: ${{ !cancelled() }}
+      - run: uv run --isolated --python 3.15 --extra all pytest
+        if: ${{ !cancelled() }}
+      - name: Oldest supported dependencies
+        run: uv run --isolated --python 3.13 --extra all --resolution lowest-direct pytest
+        if: ${{ !cancelled() }}
 
   conformance:
     runs-on: ubuntu-latest
