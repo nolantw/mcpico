@@ -582,7 +582,7 @@ wheels = [
 
 [[package]]
 name = "mcpico"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema-rs" },
@@ -629,14 +629,14 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "authlib", marker = "extra == 'auth'", specifier = ">=1.5" },
-    { name = "granian", marker = "extra == 'http'", specifier = ">=2.2" },
+    { name = "granian", marker = "extra == 'http'", specifier = ">=2.4" },
     { name = "httpx2", marker = "extra == 'http'", specifier = ">=2.16" },
-    { name = "joserfc", marker = "extra == 'auth'", specifier = ">=1.0" },
-    { name = "jsonschema-rs", specifier = ">=0.30" },
+    { name = "joserfc", marker = "extra == 'auth'", specifier = ">=1.1" },
+    { name = "jsonschema-rs", specifier = ">=0.52" },
     { name = "mcpico", extras = ["http"], marker = "extra == 'auth'" },
     { name = "mcpico", extras = ["http", "auth"], marker = "extra == 'all'" },
     { name = "msgspec", specifier = ">=0.19" },
-    { name = "sse-starlette", marker = "extra == 'http'", specifier = ">=2.2" },
+    { name = "sse-starlette", marker = "extra == 'http'", specifier = ">=3.0" },
     { name = "starlette", marker = "extra == 'http'", specifier = ">=0.46" },
 ]
 provides-extras = ["http", "auth", "all"]

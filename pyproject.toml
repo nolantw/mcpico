@@ -1,7 +1,7 @@
 [project]
 authors = [{ name = "Nolan", email = "300344883+nolantw@users.noreply.github.com" }]
 name = "mcpico"
-version = "0.2.0"
+version = "0.2.1"
 description = "A lightweight Python SDK for the Model Context Protocol"
 readme = "README.md"
 license = "MIT"
@@ -19,20 +19,20 @@ classifiers = [
 ]
 dependencies = [
     "msgspec>=0.19",
-    "jsonschema-rs>=0.30",
+    "jsonschema-rs>=0.52",
 ]
 
 [project.optional-dependencies]
 http = [
     "httpx2>=2.16",
     "starlette>=0.46",
-    "sse-starlette>=2.2",
-    "granian>=2.2",
+    "sse-starlette>=3.0",
+    "granian>=2.4",
 ]
 auth = [
     "mcpico[http]",
     "authlib>=1.5",
-    "joserfc>=1.0",
+    "joserfc>=1.1",
 ]
 all = ["mcpico[http,auth]"]
 
