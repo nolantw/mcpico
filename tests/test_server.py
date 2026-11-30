@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import gc
+import sys
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, override
@@ -22,7 +24,7 @@ from mcpico.errors import (
     ToolError,
     UnsupportedVersionError,
 )
-from mcpico.http import create_app
+from mcpico.http import HttpTransport, create_app
 from mcpico.types import (
     LATEST_PROTOCOL_VERSION,
     CallToolResult,
@@ -518,3 +520,52 @@ def test_explicit_empty_description_is_kept() -> None:
         return ""
 
     assert Server("s").add_tool(documented, description="").description == ""
+
+
+@pytest.mark.parametrize("http", [False, True])
+def test_requests_leave_nothing_for_the_event_loop_to_clean_up(server: Server, http: bool) -> None:
+    abandoned: list[str] = []
+
+    async def use() -> None:
+        hooks = sys.get_asyncgen_hooks()
+        sys.set_asyncgen_hooks(finalizer=lambda gen: abandoned.append(repr(gen)))
+        try:
+            async with httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=create_app(server))
+            ) as web:
+                transport = (
+                    HttpTransport("http://localhost/mcp", client=web)
+                    if http
+                    else MemoryTransport(server)
+                )
+                async with Client(transport) as client:
+                    await client.call_tool("add", {"a": 1})
+                    # Progress makes the HTTP response an event stream.
+                    await client.call_tool(
+                        "weather", {"city": "Oslo"}, progress=lambda p, t, m: None
+                    )
+            gc.collect()
+        finally:
+            sys.set_asyncgen_hooks(*hooks)
+
+    asyncio.run(use())
+    assert abandoned == []
+
+
+def test_timed_out_request_leaves_no_task() -> None:
+    server = Server("slow")
+
+    @server.tool
+    async def slow() -> str:
+        await asyncio.sleep(60)
+        return ""
+
+    async def use() -> set[asyncio.Task[Any]]:
+        async with Client(MemoryTransport(server)) as client:
+            await client.discover()
+            with pytest.raises(TimeoutError):
+                await client.call_tool("slow", timeout=0.1)
+        await asyncio.sleep(0)
+        return asyncio.all_tasks() - {asyncio.current_task()}
+
+    assert asyncio.run(use()) == set()

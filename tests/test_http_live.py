@@ -280,3 +280,28 @@ async def test_stateless_only_server_rejects_initialize() -> None:
     ):
         with pytest.raises(Exception, match="supported: 2026-07-28"):
             await c.list_tools()
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("size", [1, 7, 10_000])
+async def test_event_stream_parsing(newline: str, size: int) -> None:
+    """Every line ending, split at every kind of boundary, with fields to ignore."""
+    start = '{"jsonrpc":"2.0","id":1,'
+    end = '"result":{"resultType":"complete","é":"世界"}}'
+    lines = ["﻿: ping", "", "event: other", "data: {}", "", "id: 1", "data:", ""]
+    lines += [f"data: {start}", f"data:{end}", "", ":", ""]
+    body = newline.join(lines).encode()
+
+    async def chunks() -> AsyncGenerator[bytes]:
+        for at in range(0, len(body), size):
+            yield body[at : at + size]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        headers = {"Content-Type": "text/event-stream"}
+        return httpx2.Response(200, headers=headers, content=chunks())
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
+        transport = HttpTransport("http://localhost/mcp", client=http)
+        async with Client(transport, protocol_versions=[LATEST_PROTOCOL_VERSION]) as client:
+            answer = await client.request("tools/list")
+    assert answer["é"] == "世界"

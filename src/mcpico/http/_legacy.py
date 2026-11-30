@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import AsyncIterator, Awaitable
+from contextlib import aclosing
 from typing import TYPE_CHECKING, Protocol
 
 from sse_starlette import EventSourceResponse
@@ -124,7 +125,8 @@ class LegacySessions:
             return Response(status_code=204)
 
         async def events() -> AsyncIterator[dict[str, str]]:
-            async for notification in session.notifications():
-                yield {"event": "message", "data": jsonrpc.encode(notification).decode()}
+            async with aclosing(session.notifications()) as notifications:
+                async for notification in notifications:
+                    yield {"event": "message", "data": jsonrpc.encode(notification).decode()}
 
         return EventSourceResponse(events(), ping=self.ping, headers={"X-Accel-Buffering": "no"})

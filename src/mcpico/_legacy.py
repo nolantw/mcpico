@@ -17,7 +17,7 @@ import asyncio
 import itertools
 import secrets
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 import msgspec
@@ -213,7 +213,7 @@ class LegacySession:
             resource_subscriptions=sorted(self._subscriptions) or None,
         )
 
-    async def notifications(self) -> AsyncIterator[jsonrpc.Notification]:
+    async def notifications(self) -> AsyncGenerator[jsonrpc.Notification]:
         """List-change and resource-update notifications, until the server closes."""
         listener = _Listener(self._filter(), asyncio.Queue())
         self._listener = listener

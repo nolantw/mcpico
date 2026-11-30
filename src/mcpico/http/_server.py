@@ -225,8 +225,14 @@ class _Endpoint:
         task = asyncio.create_task(process())
         disconnected = asyncio.create_task(_wait_disconnect(request))
         getter = asyncio.create_task(queue.get())
-        await asyncio.wait({getter, disconnected}, return_when=asyncio.FIRST_COMPLETED)
-        disconnected.cancel()
+        try:
+            await asyncio.wait({getter, disconnected}, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            getter.cancel()
+            task.cancel()
+            raise
+        finally:
+            disconnected.cancel()
         if not getter.done():  # the client went away: that cancels the request
             getter.cancel()
             task.cancel()

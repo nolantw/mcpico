@@ -7,7 +7,7 @@ import inspect
 import itertools
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from typing import Any, Literal, Self
 
 import msgspec
@@ -554,7 +554,7 @@ class Client:
                 raise ProtocolViolationError(f"expected acknowledgement, got {first.method}")
             acknowledged = _convert(first.params.get("notifications") or {}, SubscriptionFilter)
 
-            async def notifications() -> AsyncIterator[Notification]:
+            async def notifications() -> AsyncGenerator[Notification]:
                 async for message in iterator:
                     if isinstance(message, jsonrpc.Response):
                         if message.error is not None:
@@ -565,7 +565,8 @@ class Client:
                     params = {k: v for k, v in message.params.items() if k != "_meta"}
                     yield Notification(method=message.method, params=params)
 
-            yield Subscription(acknowledged, notifications())
+            async with aclosing(notifications()) as received:
+                yield Subscription(acknowledged, received)
 
     # --- Helpers ------------------------------------------------------------------------
 

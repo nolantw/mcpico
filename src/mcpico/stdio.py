@@ -8,7 +8,7 @@ import logging
 import os
 import sys
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from typing import IO, TYPE_CHECKING, Any
 
 from . import jsonrpc
@@ -151,6 +151,7 @@ class StdioTransport:
         self.stderr = stderr
         self.shutdown_timeout = shutdown_timeout
         self._process: asyncio.subprocess.Process | None = None
+        self._pipes: asyncio.SubprocessTransport | None = None
         self._reader: asyncio.Task[None] | None = None
         self._streams: dict[jsonrpc.RequestId, asyncio.Queue[Incoming | None]] = {}
         self._progress: dict[str | int, jsonrpc.RequestId] = {}
@@ -161,7 +162,10 @@ class StdioTransport:
     async def start(self) -> None:
         if self._process is not None:
             raise RuntimeError("transport already started")
-        self._process = await asyncio.create_subprocess_exec(
+        loop = asyncio.get_running_loop()
+        # Unlike create_subprocess_exec, this gives the transport that close() must close.
+        self._pipes, protocol = await loop.subprocess_exec(
+            lambda: asyncio.subprocess.SubprocessStreamProtocol(limit=MAX_LINE, loop=loop),
             self.command,
             *self.args,
             stdin=asyncio.subprocess.PIPE,
@@ -169,8 +173,8 @@ class StdioTransport:
             stderr=self.stderr,
             env=self.env,
             cwd=self.cwd,
-            limit=MAX_LINE,
         )
+        self._process = asyncio.subprocess.Process(self._pipes, protocol, loop)
         self._reader = asyncio.create_task(self._read())
 
     async def close(self) -> None:
@@ -192,9 +196,13 @@ class StdioTransport:
                 with contextlib.suppress(ProcessLookupError):
                     process.kill()
                 await process.wait()
-        if self._reader is not None:
-            self._reader.cancel()
-            await asyncio.gather(self._reader, return_exceptions=True)
+        tasks = [*self._replies, *([self._reader] if self._reader is not None else [])]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # Unread output would otherwise keep the pipe open after the process has exited.
+        if self._pipes is not None:
+            self._pipes.close()
 
     async def _read(self) -> None:
         assert self._process is not None
@@ -277,7 +285,7 @@ class StdioTransport:
             self._progress[token] = request.id
         finished = False
 
-        async def stream() -> AsyncIterator[Incoming]:
+        async def stream() -> AsyncGenerator[Incoming]:
             nonlocal finished
             while (message := await queue.get()) is not None:
                 yield message
@@ -292,7 +300,8 @@ class StdioTransport:
             assert self._process is not None
             assert self._process.stdin is not None
             await self._process.stdin.drain()
-            yield stream()
+            async with aclosing(stream()) as messages:
+                yield messages
         finally:
             self._streams.pop(request.id, None)
             if token is not None:

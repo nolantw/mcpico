@@ -582,7 +582,7 @@ wheels = [
 
 [[package]]
 name = "mcpico"
-version = "0.2.1"
+version = "0.2.2"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema-rs" },
@@ -643,12 +643,12 @@ provides-extras = ["http", "auth", "all"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "hypothesis", specifier = ">=6.120" },
+    { name = "hypothesis", specifier = ">=6.170" },
     { name = "mypy", specifier = ">=2.4.1" },
     { name = "pyrefly", specifier = ">=1.5.0" },
     { name = "pyright", specifier = ">=1.1.400" },
-    { name = "pytest", specifier = ">=8.3" },
-    { name = "pytest-asyncio", specifier = ">=0.25" },
+    { name = "pytest", specifier = ">=9.2" },
+    { name = "pytest-asyncio", specifier = ">=1.5" },
     { name = "ruff", specifier = ">=0.11" },
     { name = "ty", specifier = ">=0.0.111" },
     { name = "types-authlib", specifier = ">=1.9.10.20261123" },

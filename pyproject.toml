@@ -1,7 +1,7 @@
 [project]
 authors = [{ name = "Nolan", email = "300344883+nolantw@users.noreply.github.com" }]
 name = "mcpico"
-version = "0.2.1"
+version = "0.2.2"
 description = "A lightweight Python SDK for the Model Context Protocol"
 readme = "README.md"
 license = "MIT"
@@ -38,9 +38,9 @@ all = ["mcpico[http,auth]"]
 
 [dependency-groups]
 dev = [
-    "pytest>=8.3",
-    "pytest-asyncio>=0.25",
-    "hypothesis>=6.120",
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5",
+    "hypothesis>=6.170",
     "pyright>=1.1.400",
     "ruff>=0.11",
     "mypy>=2.4.1",
@@ -83,6 +83,7 @@ venv = ".venv"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+filterwarnings = ["error"]
 
 [tool.mypy]
 files = ["src", "tests"]

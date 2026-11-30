@@ -3,20 +3,59 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
+import io
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 
 import httpx2
 
 from .. import jsonrpc
 from .._transport import Incoming, RequestHandler
-from ..errors import ConnectionClosedError, MCPError
+from ..errors import ConnectionClosedError, MCPError, ProtocolViolationError
 
 __all__ = ["HttpTransport"]
 
 
 _DEFAULT_TIMEOUT = httpx2.Timeout(30.0, read=None)  # streams may stay quiet for a long time
+
+_MAX_EVENT = 32 * 1024 * 1024
+
+
+async def _events(response: httpx2.Response) -> AsyncGenerator[str]:
+    """The data of each ``message`` event in an SSE response.
+
+    ``httpx2.EventSource`` cannot be closed before its end without leaking the iterators
+    it is built on.
+    """
+    utf8 = codecs.getincrementaldecoder("utf-8-sig")("replace")
+    newlines = io.IncrementalNewlineDecoder(utf8, translate=True)
+    kind, size = "", 0
+    data: list[str] = []
+    partial: list[str] = []  # the pieces of an unfinished line
+    async with aclosing(response.aiter_bytes()) as chunks:
+        async for chunk in chunks:
+            head, *lines = newlines.decode(chunk).split("\n")
+            partial.append(head)
+            size += len(chunk)
+            for following in lines:
+                line = "".join(partial)
+                partial = [following]
+                if line:
+                    name, _, value = line.partition(":")
+                    value = value.removeprefix(" ")
+                    if name == "data":
+                        data.append(value)
+                    elif name == "event":
+                        kind = value
+                    continue
+                if any(data) and kind in ("", "message"):
+                    yield "\n".join(data)
+                kind, size = "", len(following)
+                data = []
+            if size > _MAX_EVENT:
+                raise ProtocolViolationError(f"server sent an event over {_MAX_EVENT} bytes")
 
 
 class HttpTransport:
@@ -65,6 +104,7 @@ class HttpTransport:
             self._session_id = None
             for task in self._replies:
                 task.cancel()
+            await asyncio.gather(*self._replies, return_exceptions=True)
             if client is not None and self._owns_client:
                 await client.aclose()
 
@@ -93,7 +133,8 @@ class HttpTransport:
         ) as response:
             if request.method == "initialize" and response.is_success:
                 self._session_id = response.headers.get("mcp-session-id")
-            yield self._messages(response, request.id)
+            async with aclosing(self._messages(response, request.id)) as messages:
+                yield messages
 
     def _session_headers(self) -> dict[str, str]:
         headers = dict(self.headers)
@@ -143,21 +184,20 @@ class HttpTransport:
 
     async def _messages(
         self, response: httpx2.Response, id: jsonrpc.RequestId
-    ) -> AsyncIterator[Incoming]:
+    ) -> AsyncGenerator[Incoming]:
         content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
         if content_type == "text/event-stream" and response.is_success:
-            async for event in httpx2.EventSource(response):
-                if event.event not in ("", "message") or not event.data:
-                    continue
-                message = jsonrpc.decode(event.data)
-                if isinstance(message, jsonrpc.Request):
-                    self._reply(message)
-                    continue
-                if isinstance(message, jsonrpc.Response) and message.id not in (id, None):
-                    continue
-                yield message
-                if isinstance(message, jsonrpc.Response):
-                    return
+            async with aclosing(_events(response)) as events:
+                async for data in events:
+                    message = jsonrpc.decode(data)
+                    if isinstance(message, jsonrpc.Request):
+                        self._reply(message)
+                        continue
+                    if isinstance(message, jsonrpc.Response) and message.id not in (id, None):
+                        continue
+                    yield message
+                    if isinstance(message, jsonrpc.Response):
+                        return
             raise ConnectionClosedError("the response stream ended before the response")
         body = await response.aread()
         if content_type == "application/json" and body:

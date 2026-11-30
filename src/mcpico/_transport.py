@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from . import jsonrpc
@@ -104,11 +104,15 @@ class MemoryTransport:
 
         task = asyncio.create_task(run())
 
-        async def stream() -> AsyncIterator[Incoming]:
+        async def stream() -> AsyncGenerator[Incoming]:
             while True:
                 getter = asyncio.create_task(queue.get())
-                done, _ = await asyncio.wait({getter, task}, return_when=asyncio.FIRST_COMPLETED)
-                if getter not in done:
+                try:
+                    await asyncio.wait({getter, task}, return_when=asyncio.FIRST_COMPLETED)
+                except asyncio.CancelledError:
+                    getter.cancel()
+                    raise
+                if not getter.done():
                     getter.cancel()
                     task.result()  # re-raise the server-side failure
                     continue
@@ -118,7 +122,8 @@ class MemoryTransport:
                     return
 
         try:
-            yield stream()
+            async with aclosing(stream()) as messages:
+                yield messages
         finally:
             if not task.done():
                 task.cancel()
