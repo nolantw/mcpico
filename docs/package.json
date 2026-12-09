@@ -14,7 +14,7 @@
     "@astrojs/react": "^7.1.7",
     "@fumadocs/astro": "0.3.0",
     "astro": "^7.4.10",
-    "fumadocs-core": "16.19.7",
+    "fumadocs-core": "16.19.11",
     "fumadocs-python": "^1.0.5",
     "fumadocs-ui": "npm:@fumadocs/base-ui@16.19.7",
     "react": "^19.3.1",
