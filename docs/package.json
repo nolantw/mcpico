@@ -14,7 +14,7 @@
     "@astrojs/react": "^7.1.7",
     "@fumadocs/astro": "0.3.2",
     "astro": "^7.4.10",
-    "fumadocs-core": "16.19.7",
+    "fumadocs-core": "16.20.4",
     "fumadocs-python": "^1.0.5",
     "fumadocs-ui": "npm:@fumadocs/base-ui@16.19.7",
     "react": "^19.3.1",
@@ -32,7 +32,7 @@
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
-    "vite-plus": "1.8.0"
+    "vite-plus": "1.10.0"
   },
   "overrides": {
     "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
