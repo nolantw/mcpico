@@ -11,7 +11,7 @@
     "astro": "astro"
   },
   "dependencies": {
-    "@astrojs/react": "^7.1.7",
+    "@astrojs/react": "^7.1.10",
     "@fumadocs/astro": "0.3.2",
     "astro": "^7.5.0",
     "fumadocs-core": "16.20.4",
